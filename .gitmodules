@@ -1,0 +1,3 @@
+[submodule "native/omg-audio"]
+	path = native/omg-audio
+	url = https://github.com/JustGoscha/omg-audio.git
