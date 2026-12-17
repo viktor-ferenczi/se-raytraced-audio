@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Reflection;
 using ClientPlugin.Audio;
 using ClientPlugin.Settings;
@@ -90,5 +91,12 @@ public class Plugin : IPlugin
     public void LoadAssets(string folder)
     {
         Native.AssetFolder = folder;
+    }
+
+    // ReSharper disable once UnusedMember.Global
+    public void LoadAssets(IReadOnlyDictionary<string, string> assets)
+    {
+        if (assets.TryGetValue(Native.AssetName, out var file))
+            Native.AssetFile = file;
     }
 }
