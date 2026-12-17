@@ -20,15 +20,22 @@ internal static class Native
     public static bool IsWindows => Path.DirectorySeparatorChar == '\\';
     public static string FileName => IsWindows ? "raytraced_audio.dll" : "libraytraced_audio.so";
 
+    /// <summary>Name of the manifest asset that downloads the library into the plugin's Bin folder.</summary>
+    public const string AssetName = "Native";
+
+    /// <summary>Path of the <see cref="AssetName"/> asset Pulsar passed to LoadAssets.</summary>
+    public static string AssetFile;
+
     /// <summary>Folder Pulsar passed to LoadAssets, searched for the library.</summary>
     public static string AssetFolder;
 
-    private static bool loaded;
+    /// <summary>Where the library was loaded from, once <see cref="Load"/> succeeded.</summary>
+    public static string LoadedPath { get; private set; }
 
     /// <summary>Loads the library once; returns null on success or the reason it failed.</summary>
     public static string Load()
     {
-        if (loaded)
+        if (LoadedPath != null)
             return null;
 
         var path = Candidates().FirstOrDefault(File.Exists);
@@ -50,7 +57,7 @@ internal static class Native
         if (abi != AbiVersion)
             return $"{path} has ABI version {abi}, the plugin needs {AbiVersion}";
 
-        loaded = true;
+        LoadedPath = path;
         return null;
     }
 
@@ -59,6 +66,9 @@ internal static class Native
         var env = Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_NATIVE");
         if (!string.IsNullOrEmpty(env))
             yield return Directory.Exists(env) ? Path.Combine(env, FileName) : env;
+
+        if (!string.IsNullOrEmpty(AssetFile))
+            yield return AssetFile;
 
         var rid = IsWindows ? "win-x64" : "linux-x64";
         string assemblyDir = null;
