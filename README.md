@@ -60,8 +60,16 @@ dotnet build -c Release
 `dotnet build` runs `cargo build --release` in `native/raytraced-audio` first and
 copies `libraytraced_audio.so` next to the plugin (pass `-p:BuildNative=false`
 to skip cargo). With `Pulsar` set in `Directory.Build.props.user` the build is
-deployed to Pulsar's `Local` folder. For a DevFolder registration point
-`RAYTRACED_AUDIO_NATIVE` at `native/raytraced-audio/target/release`.
+deployed to Pulsar's `Local` folder.
+
+To load the checkout as a Pulsar DevFolder, register the repository folder as a
+local plugin source, enable the plugin in the profile and build the native
+library once (`cargo build --release` in `native/raytraced-audio`, or
+`dotnet build`). Pulsar compiles the C# sources itself, and the manifest's
+`AssetFolder` asset points the plugin at `native/raytraced-audio/target/release`.
+Rebuild the native library after changing it, then restart the game.
+`RAYTRACED_AUDIO_NATIVE` (a file or a folder) overrides where the library is
+loaded from.
 
 Native tests: `cargo test --release` in `native/raytraced-audio`. In-game smoke
 test: [tests/ingame/README.md](tests/ingame/README.md).

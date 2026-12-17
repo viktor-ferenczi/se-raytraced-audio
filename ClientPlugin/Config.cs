@@ -32,9 +32,7 @@ public class Config : INotifyPropertyChanged
     public readonly string Title = "Raytraced Audio";
 
     [Separator("Sound propagation")]
-    [Checkbox(
-        description: "Render 3D game sounds with path-traced binaural propagation. Takes effect on the next world load."
-    )]
+    [Checkbox(description: "Render 3D game sounds with path-traced binaural propagation")]
     public bool Enabled
     {
         get => enabled;

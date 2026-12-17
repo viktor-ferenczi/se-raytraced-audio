@@ -12,6 +12,10 @@
 //! mutex. Functions return 0 (or a handle) on failure and record the
 //! reason for `ra_last_error`.
 
+// Every export takes pointers from the C# side; their contracts are in the doc comments
+// and mirrored in ClientPlugin/Audio/Native.cs.
+#![allow(clippy::missing_safety_doc)]
+
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -654,16 +658,6 @@ pub unsafe extern "C" fn ra_clip_create(
         g.next_clip = g.next_clip.wrapping_add(1).max(1);
         g.clips.insert(h, clip);
         Ok(h)
-    })
-}
-
-/// Clip length in seconds at the output rate.
-#[no_mangle]
-pub extern "C" fn ra_clip_seconds(ctx: *mut Ctx, clip: u32) -> f32 {
-    with_game(ctx, 0.0, |g| {
-        Ok(g.clips
-            .get(&clip)
-            .map_or(0.0, |c| c.len() as f32 / g.sample_rate))
     })
 }
 

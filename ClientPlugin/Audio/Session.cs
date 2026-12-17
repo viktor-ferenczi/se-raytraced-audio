@@ -51,6 +51,7 @@ internal sealed class Session : IDisposable
     private readonly float[] stats = new float[4];
     private int frameCounter;
     private float master = -1;
+    private TraceQuality? quality;
 
     private Session(IntPtr ctx)
     {
@@ -261,6 +262,12 @@ internal sealed class Session : IDisposable
 
         var listener = camera.Position;
         var config = Config.Current;
+        if (config.Quality != quality)
+        {
+            quality = config.Quality;
+            Native.ra_set_quality(ctx, (uint)config.Quality);
+        }
+
         if (frameCounter++ % 30 == 0)
         {
             frame.Update(AnchorGrid(listener), listener);

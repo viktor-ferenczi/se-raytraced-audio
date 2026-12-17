@@ -43,5 +43,5 @@ teleport puts it 15 m from the "Visitor" ship.
 |---|---|
 | `RAYTRACED_AUDIO_NATIVE` | file or folder of `libraytraced_audio.so`, searched first |
 | `RAYTRACED_AUDIO_NULL_OUTPUT=1` | render in real time into no device |
-| `RAYTRACED_AUDIO_CAPTURE` | write the whole output to this WAV at world unload |
+| `RAYTRACED_AUDIO_CAPTURE` | append the whole output to this WAV every 500 ms |
 | `RAYTRACED_AUDIO_LOG_STATS=1` | log the statistics line every 300 frames |

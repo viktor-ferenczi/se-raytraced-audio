@@ -52,7 +52,7 @@ public class Plugin : IPlugin
             && MySession.Static.Ready
             && !Sandbox.Engine.Platform.Game.IsDedicated;
         var session = Audio.Session.Current;
-        if (!inWorld)
+        if (!inWorld || !Config.Current.Enabled)
         {
             session?.Dispose();
             startFailed = false;
@@ -61,7 +61,7 @@ public class Plugin : IPlugin
 
         if (session == null)
         {
-            if (startFailed || !Config.Current.Enabled)
+            if (startFailed)
                 return;
             startFailed = !Audio.Session.Start();
             return;

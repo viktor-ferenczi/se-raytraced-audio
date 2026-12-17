@@ -60,6 +60,9 @@
     </AlternateVersions> 
     -->
     
+    <!-- The native engine. A DevFolder registration loads it straight from the checkout once the release build of native/raytraced-audio exists. -->
+    <Asset Name="AssetFolder" Path="native/raytraced-audio/target/release"/>
+
     <!-- Assets
     <Asset Name="AssetFolder" Path="Fixtures/folder"/>
     <Asset Name="RemoteArchive" Url="https://example.com/archive.zip" Sha256="..." Extract="true"/>
