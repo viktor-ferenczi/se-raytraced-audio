@@ -11,6 +11,9 @@ Options (environment):
     RIG_TELEPORT=x,y,z             move the character there once the world is loaded
     RIG_SLOT_TASK=raytraced-audio  slot task name; the instance is ~/.se-test/<task>-c0 and its -data
     RIG_CLIENT, RIG_DATA           other Pulsar and appdata folders
+    RIG_EXPECT_NATIVE=text         the native library path logged must contain this
+    RIG_EXPECT_REFUSED=1           pass only if Pulsar refused the native asset's hash
+                                   and the plugin never started
 
 Run from the workspace root (~/ws/se):
 
@@ -44,6 +47,8 @@ REALISTIC = os.environ.get("RIG_REALISTIC") == "1"
 EXPECT_NO_VOICES = os.environ.get("RIG_EXPECT_NO_VOICES") == "1"
 SOUND_SECONDS = float(os.environ.get("RIG_SOUND_SECONDS", "20"))
 TELEPORT = os.environ.get("RIG_TELEPORT")
+EXPECT_NATIVE = os.environ.get("RIG_EXPECT_NATIVE")
+EXPECT_REFUSED = os.environ.get("RIG_EXPECT_REFUSED") == "1"
 
 
 def slot_env() -> dict:
@@ -180,6 +185,26 @@ def main() -> int:
     lines = [l for l in text.splitlines() if "RaytracedAudio:" in l]
     for l in lines:
         print("  log:", l.split("RaytracedAudio:", 1)[1].strip()[:200])
+
+    if EXPECT_REFUSED:
+        pulsar_log = CLIENT / "Legacy/info.log"
+        refused = [
+            l
+            for l in pulsar_log.read_text(errors="replace").splitlines()
+            if "did not match its Sha256" in l
+        ]
+        for l in refused[:3]:
+            print("  pulsar:", l.strip()[:300])
+        if not refused:
+            failures.append("Pulsar did not refuse the asset")
+        if lines:
+            failures.append("the plugin ran although its asset was refused")
+        print("FAIL: " + "; ".join(failures) if failures else "PASS")
+        return 1 if failures else 0
+
+    loaded = [l for l in lines if "native library loaded from" in l]
+    if EXPECT_NATIVE and not any(EXPECT_NATIVE in l for l in loaded):
+        failures.append(f"native library not loaded from a path with {EXPECT_NATIVE}")
     if not any("engine started" in l for l in lines):
         failures.append("engine did not start")
     voices = [int(m) for m in re.findall(r"Raytraced Audio: (\d+) voices", text)]

@@ -60,7 +60,8 @@
     </AlternateVersions> 
     -->
     
-    <!-- The native engine. A DevFolder registration loads it straight from the checkout once the release build of native/raytraced-audio exists. -->
+    <!-- The native engine. A DevFolder registration loads it straight from the checkout once the release build of native/raytraced-audio exists.
+         The hub manifest (hub/RaytracedAudio.xml) downloads a released build instead. -->
     <Asset Name="AssetFolder" Path="native/raytraced-audio/target/release"/>
 
     <!-- Assets

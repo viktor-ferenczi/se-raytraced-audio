@@ -71,6 +71,7 @@ internal sealed class Session : IDisposable
             MyLog.Default.WriteLine($"{Plugin.Name}: native library: {error}");
             return false;
         }
+        MyLog.Default.WriteLine($"{Plugin.Name}: native library loaded from {Native.LoadedPath}");
 
         var config = Config.Current;
         var capture = Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_CAPTURE");
