@@ -37,6 +37,27 @@ teleport puts it 15 m from the "Visitor" ship.
    client's `SpaceEngineers.cfg`, a `Remote.cfg` whose `ListenPort` is the slot's
    Remote port, and the world copied into `Saves/<slot client id>/`.
 
+## Hub manifest with the released library
+
+This shows that players get a working library from the release, with no cargo
+build. Make a second instance, `~/.se-test/raytraced-audio-c1` with its
+`-data` folder, set up as above but without the repository as a `<LocalPlugin>`.
+Instead, register a local hub folder in `Sources/sources.xml`
+(`<LocalHubSources><LocalHub>` with a `<Folder>` holding
+`Plugins/RaytracedAudio.xml`) and enable the plugin as `<GitHub><GitHubPluginConfig>`
+in the profile. The manifest is `hub/RaytracedAudio.xml` with `<Commit>` set to a
+pushed commit. While the repository is private, serve the release file from a
+loopback HTTP server and point the asset's `Url` at it; Pulsar needs
+`PULSAR_GITHUB_TOKEN` to fetch the private sources.
+
+```bash
+RIG_INSTANCE=raytraced-audio-c1 RIG_EXPECT_NATIVE=/Bin/libraytraced_audio.so uv run ...
+RIG_INSTANCE=raytraced-audio-c1 RIG_EXPECT_REFUSED=1 uv run ...   # with a wrong Sha256
+```
+
+For the DevFolder instance, `RIG_EXPECT_NATIVE=native/raytraced-audio/target/release`
+checks that the locally built library was loaded.
+
 ## Environment variables the plugin reads
 
 | Variable | Effect |

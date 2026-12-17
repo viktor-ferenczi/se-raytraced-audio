@@ -59,7 +59,7 @@ jobs:
         run: |
           lib=target/release/${{ matrix.file }}
           needed=$(objdump -p "$lib" | awk '/NEEDED/ {print $2}')
-          echo "NEEDED: $needed"
+          echo "NEEDED:" $needed
           echo "Newest glibc symbol: $(objdump -T "$lib" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
           for so in $needed; do
             case "$so" in

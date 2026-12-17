@@ -71,6 +71,32 @@ Rebuild the native library after changing it, then restart the game.
 `RAYTRACED_AUDIO_NATIVE` (a file or a folder) overrides where the library is
 loaded from.
 
+## Releasing the native library
+
+Players get the native library from a GitHub release, not from a build on their
+machine. Pushing a tag named `native-<version>` runs
+[native-release.yml](.github/workflows/native-release.yml): it builds
+`native/raytraced-audio` on Ubuntu 22.04 (glibc 2.35, so it runs on every
+distribution .NET 10 supports) and attaches `libraytraced_audio.so` and its
+SHA-256 to a release. A tag with a suffix, like `native-0.1.0-test.1`, makes a
+pre-release.
+
+```bash
+git tag native-0.1.0
+git push origin native-0.1.0
+```
+
+The release notes list the `<Asset>` line for the hub manifest.
+[hub/RaytracedAudio.xml](hub/RaytracedAudio.xml) is the manifest to register on
+PluginHub: the repository's `RaytracedAudio.xml` is for DevFolder use, while
+the hub copy has the release asset in place of the local `AssetFolder`. Pulsar
+downloads the file, refuses it if its SHA-256 differs from `Sha256`, puts it into
+the plugin's `Bin` folder and passes its path to the plugin under the name
+`Native`. Rebuild and re-pin the asset only when the native code changes; a C#
+change needs only a new `<Commit>`.
+
+The download works without a GitHub token only while the repository is public.
+
 Native tests: `cargo test --release` in `native/raytraced-audio`. In-game smoke
 test: [tests/ingame/README.md](tests/ingame/README.md).
 
