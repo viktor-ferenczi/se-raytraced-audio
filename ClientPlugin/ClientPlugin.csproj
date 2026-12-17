@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <RootNamespace>ClientPlugin</RootNamespace>
-    <AssemblyName>ClientPluginTemplate</AssemblyName>
+    <AssemblyName>RaytracedAudio</AssemblyName>
     <LangVersion>14</LangVersion>
       
     <!-- Target platforms on Windows and Linux -->
@@ -262,6 +262,25 @@
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyCubeGrid.OnStaticChanged"/>
   </ItemGroup>  
   -->
+  <!-- The native engine (native/raytraced-audio, Rust): built with cargo when it is
+       available, then copied next to the plugin and into the Pulsar deployment.
+       Set BuildNative to false to only copy an existing build. -->
+  <PropertyGroup>
+    <BuildNative Condition="'$(BuildNative)' == ''">true</BuildNative>
+    <NativeDir>$(RepoRoot)native$(PathSeparator)raytraced-audio</NativeDir>
+    <NativeFile Condition="$([MSBuild]::IsOSPlatform('Windows'))">raytraced_audio.dll</NativeFile>
+    <NativeFile Condition="!$([MSBuild]::IsOSPlatform('Windows'))">libraytraced_audio.so</NativeFile>
+    <NativePath>$(NativeDir)$(PathSeparator)target$(PathSeparator)release$(PathSeparator)$(NativeFile)</NativePath>
+  </PropertyGroup>
+
+  <Target Name="BuildNativeEngine" BeforeTargets="PrepareForBuild" Condition="'$(BuildNative)' == 'true' And '$(TargetFramework)' != ''">
+    <Exec Command="cargo build --release" WorkingDirectory="$(NativeDir)" />
+  </Target>
+
+  <Target Name="CopyNativeEngine" AfterTargets="Build" BeforeTargets="DeployPlugin" Condition="Exists('$(NativePath)')">
+    <Copy SourceFiles="$(NativePath)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
+
   <Target Name="ValidateProps" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(Bin64)' == ''"
            Text="Could not locate the Space Engineers Bin64 folder. Set &lt;Bin64&gt; in &quot;$(RepoRoot)Directory.Build.props.user&quot;." />
@@ -304,6 +323,8 @@
           SourceFiles="$(TargetPath)" DestinationFiles="$(PluginDirectory)$(PathSeparator)plugin.dll" />
     <Copy Condition="'$(PluginDirectory)' != '' And Exists('$(TargetDir)$(TargetName).pdb')"
           SourceFiles="$(TargetDir)$(TargetName).pdb" DestinationFiles="$(PluginDirectory)$(PathSeparator)plugin.pdb" />
+    <Copy Condition="'$(PluginDirectory)' != '' And Exists('$(NativePath)')"
+          SourceFiles="$(NativePath)" DestinationFolder="$(PluginDirectory)" />
     <Copy Condition="'$(PluginDirectory)' != '' And Exists('$(PluginDataFile)')"
           SourceFiles="$(PluginDataFile)" DestinationFiles="$(PluginDirectory)$(PathSeparator)plugin.xml" />
     <Message Condition="'$(PluginDirectory)' != ''" Importance="high"

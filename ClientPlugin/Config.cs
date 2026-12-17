@@ -1,134 +1,101 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
-using System.Text;
 using ClientPlugin.Settings;
 using ClientPlugin.Settings.Elements;
-using ClientPlugin.Settings.Tools;
-using Sandbox.Graphics.GUI;
-using VRage.Input;
-using VRageMath;
 
 namespace ClientPlugin;
 
-public enum ExampleEnum
+public enum TraceQuality
 {
-    FirstAlpha,
-    SecondBeta,
-    ThirdGamma,
-    AndTheDelta,
-    Epsilon,
+    Low,
+    Medium,
+    High,
+    Ultra,
 }
 
 public class Config : INotifyPropertyChanged
 {
     #region Options
 
-    // TODO: Define your configuration options and their default values
-    // An option added later can default differently on a new deployment than on an existing one:
-    // private bool newOption = ConfigStorage.IsNewDeployment;
-    private bool toggle = true;
-    private int integer = 2;
-    private float number = 0.1f;
-    private string text = "Default Text";
-    private ExampleEnum dropdown = ExampleEnum.FirstAlpha;
-    private Color color = Color.Cyan;
-    private Color colorWithAlpha = new Color(0.8f, 0.6f, 0.2f, 0.5f);
-    private Binding keybind = new Binding(MyKeys.None);
+    private bool enabled = true;
+    private TraceQuality quality = TraceQuality.Medium;
+    private int tickRate = 20;
+    private int geometryRadius = 60;
+    private float loudness = 0.25f;
+    private bool showStats;
 
     #endregion
 
     #region User interface
 
-    // TODO: Settings dialog title
-    public readonly string Title = "Config Demo";
+    public readonly string Title = "Raytraced Audio";
 
-    [Separator("Some settings")]
-    // TODO: Settings dialog controls, one property for each configuration option
-
-    [Checkbox(description: "Checkbox Tooltip")]
-    public bool Toggle
+    [Separator("Sound propagation")]
+    [Checkbox(
+        description: "Render 3D game sounds with path-traced binaural propagation. Takes effect on the next world load."
+    )]
+    public bool Enabled
     {
-        get => toggle;
-        set => SetField(ref toggle, value);
+        get => enabled;
+        set => SetField(ref enabled, value);
+    }
+
+    [Dropdown(
+        description: "Ray budget of the tracer: higher sounds more detailed and costs more CPU"
+    )]
+    public TraceQuality Quality
+    {
+        get => quality;
+        set => SetField(ref quality, value);
     }
 
     [Slider(
-        -1f,
         10f,
-        1f,
+        60f,
+        5f,
         SliderAttribute.SliderType.Integer,
-        description: "Integer Slider Tooltip, enabled by the checkbox",
-        enabledBy: nameof(Toggle)
+        description: "Simulation ticks per second. Takes effect on the next world load.",
+        unit: "Hz"
     )]
-    public int Integer
+    public int TickRate
     {
-        get => integer;
-        set => SetField(ref integer, value);
+        get => tickRate;
+        set => SetField(ref tickRate, value);
     }
 
     [Slider(
-        -5f,
-        4.5f,
-        0.5f,
-        SliderAttribute.SliderType.Float,
-        description: "Float Slider Tooltip",
-        unit: "m/s"
+        20f,
+        200f,
+        10f,
+        SliderAttribute.SliderType.Integer,
+        description: "Grids and terrain within this distance of the listener form the acoustic geometry",
+        unit: "m"
     )]
-    public float Number
+    public int GeometryRadius
     {
-        get => number;
-        set => SetField(ref number, value);
+        get => geometryRadius;
+        set => SetField(ref geometryRadius, value);
     }
 
-    [Textbox(description: "Textbox Tooltip")]
-    public string Text
+    [Slider(
+        0.05f,
+        1f,
+        0.05f,
+        SliderAttribute.SliderType.Float,
+        description: "Acoustic loudness of a sound as a fraction of its game max distance: higher carries farther"
+    )]
+    public float Loudness
     {
-        get => text;
-        set => SetField(ref text, value);
+        get => loudness;
+        set => SetField(ref loudness, value);
     }
 
-    [Dropdown(description: "Dropdown Tooltip")]
-    public ExampleEnum Dropdown
+    [Checkbox(description: "Show the tracer's statistics on the screen")]
+    public bool ShowStats
     {
-        get => dropdown;
-        set => SetField(ref dropdown, value);
-    }
-
-    [Separator("More settings")]
-    [Color(description: "RGB color")]
-    public Color Color
-    {
-        get => color;
-        set => SetField(ref color, value);
-    }
-
-    [Color(hasAlpha: true, description: "RGBA color")]
-    public Color ColorWithAlpha
-    {
-        get => colorWithAlpha;
-        set => SetField(ref colorWithAlpha, value);
-    }
-
-    [Keybind(description: "Keybind Tooltip - Unbind by right clicking the button")]
-    public Binding Keybind
-    {
-        get => keybind;
-        set => SetField(ref keybind, value);
-    }
-
-    [Button(description: "Button Tooltip")]
-    public void Button()
-    {
-        MyGuiSandbox.AddScreen(
-            MyGuiSandbox.CreateMessageBox(
-                MyMessageBoxStyleEnum.Info,
-                buttonType: MyMessageBoxButtonsType.OK,
-                messageText: new StringBuilder("You clicked me!"),
-                messageCaption: new StringBuilder("Custom Button Function"),
-                size: new Vector2(0.6f, 0.5f)
-            )
-        );
+        get => showStats;
+        set => SetField(ref showStats, value);
     }
 
     #endregion
