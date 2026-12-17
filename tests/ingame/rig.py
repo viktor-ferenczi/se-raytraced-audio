@@ -111,7 +111,6 @@ def main() -> int:
 
     env = dict(os.environ)
     env.update(
-        RAYTRACED_AUDIO_NATIVE=str(REPO / "native/raytraced-audio/target/release"),
         RAYTRACED_AUDIO_NULL_OUTPUT="1",
         RAYTRACED_AUDIO_CAPTURE=str(capture),
         RAYTRACED_AUDIO_LOG_STATS="1",
