@@ -40,7 +40,7 @@ internal static class SourceVoiceFinishedPatch
 
     private static void Postfix(object __instance)
     {
-        Session.Current?.OnStop(__instance);
+        Session.Current?.OnStop(__instance, true);
     }
 }
 
@@ -55,7 +55,7 @@ internal static class SourceVoiceFadeoutPatch
 
     private static void Prefix(object voice)
     {
-        Session.Current?.OnStop(voice);
+        Session.Current?.OnStop(voice, false);
     }
 }
 

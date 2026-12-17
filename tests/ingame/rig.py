@@ -9,6 +9,8 @@ Options (environment):
     RIG_REALISTIC=1                switch the copy to realistic sound
     RIG_EXPECT_NO_VOICES=1         pass only if no voice was taken over (realistic in vacuum)
     RIG_TELEPORT=x,y,z             move the character there once the world is loaded
+    RIG_SLOT_TASK=raytraced-audio  slot task name; the instance is ~/.se-test/<task>-c0 and its -data
+    RIG_CLIENT, RIG_DATA           other Pulsar and appdata folders
 
 Run from the workspace root (~/ws/se):
 
@@ -33,9 +35,9 @@ from se_remote import RemoteAPI  # noqa: E402
 
 WORKSPACE = Path.home() / "ws/se"
 REPO = WORKSPACE / "se1/plugins/se-raytraced-audio"
-SLOT_TASK = "raytraced-audio"
-CLIENT = Path.home() / ".se-test/raytraced-audio-c0"
-DATA = Path.home() / ".se-test/raytraced-audio-c0-data"
+SLOT_TASK = os.environ.get("RIG_SLOT_TASK", "raytraced-audio")
+CLIENT = Path(os.environ.get("RIG_CLIENT", Path.home() / f".se-test/{SLOT_TASK}-c0"))
+DATA = Path(os.environ.get("RIG_DATA", f"{CLIENT}-data"))
 WORLD_NAME = os.environ.get("RIG_WORLD", "RemoteAPITestEarthPlanet")
 WORLDS = Path.home() / ".config/SpaceEngineers/Saves/1234567892"
 REALISTIC = os.environ.get("RIG_REALISTIC") == "1"

@@ -38,7 +38,8 @@ internal sealed class Session : IDisposable
         public uint LoopClip;
         public float MaxDistance;
         public float Gain = -1;
-        public int FrameVersion;
+        public string CueName;
+        public int Played;
     }
 
     private readonly IntPtr ctx;
@@ -47,11 +48,13 @@ internal sealed class Session : IDisposable
     private readonly GeometryBuilder geometry = new();
     private readonly Dictionary<object, Voice> voices = new(ReferenceEqualityComparer.Instance);
     private readonly List<Voice> finished = new();
+    private readonly Queue<(uint source, long due)> retiring = new();
     private readonly float[] position = new float[3];
     private readonly float[] stats = new float[4];
     private int frameCounter;
     private float master = -1;
     private TraceQuality? quality;
+    private readonly Diagnostics diag = LogStats ? new Diagnostics() : null;
 
     private Session(IntPtr ctx)
     {
@@ -72,7 +75,8 @@ internal sealed class Session : IDisposable
         var config = Config.Current;
         var capture = Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_CAPTURE");
         var flags =
-            Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_NULL_OUTPUT") == "1" ? 1u : 0u;
+            (Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_NULL_OUTPUT") == "1" ? 1u : 0u)
+            | (LogStats ? 2u : 0u);
         var ctx = Native.ra_create(
             (uint)config.Quality,
             config.TickRate,
@@ -120,11 +124,13 @@ internal sealed class Session : IDisposable
         if (old != null)
         {
             // A pooled voice reused before we saw it finish: give the game back its volume
-            Release(old);
+            Release(old, false);
             GameAudio.SetNativeVolume(gameVoice, GameAudio.Volume(gameVoice));
         }
 
         var emitter = GameAudio.Emitter(gameVoice);
+        var cueName = diag != null ? GameAudio.Cue(gameVoice).ToString() : null;
+        diag?.Started(cueName);
         if (
             emitter == null
             || emitter.Realistic
@@ -159,7 +165,8 @@ internal sealed class Session : IDisposable
             Emitter = emitter,
             LoopClip = loop,
             MaxDistance = Math.Max(1f, maxDistance),
-            FrameVersion = frame.Version,
+            CueName = cueName,
+            Played = frameCounter,
         };
         SetPosition(voice);
         voice.Source = Native.ra_source_add(ctx, position, Loudness(voice));
@@ -178,6 +185,21 @@ internal sealed class Session : IDisposable
         }
         UpdateGain(voice);
         GameAudio.SetNativeVolume(gameVoice, 0f);
+        if (diag != null)
+        {
+            var at = (MySector.MainCamera?.Position ?? Vector3D.Zero) + emitter.SourcePosition;
+            var inside = geometry.Inside(at);
+            diag.Taken(cueName, inside);
+            var character = MySession.Static?.LocalCharacter;
+            if (Diagnostics.Logs(cueName) && character != null)
+            {
+                var feet = character.PositionComp.GetPosition();
+                var up = character.PositionComp.WorldMatrixRef.Up;
+                Diagnostics.Log(
+                    $"take {cueName} at frame {frameCounter}: inside {inside}, {Vector3D.Dot(at - feet, up):0.00} m above the feet, {(at - feet).Length():0.00} m away"
+                );
+            }
+        }
         lock (voices)
             voices[gameVoice] = voice;
     }
@@ -197,8 +219,8 @@ internal sealed class Session : IDisposable
         return true;
     }
 
-    /// <summary>The game finished or faded out a voice.</summary>
-    public void OnStop(object gameVoice)
+    /// <summary>The game finished (played to its end) or faded out a voice.</summary>
+    public void OnStop(object gameVoice, bool finished)
     {
         Voice voice;
         lock (voices)
@@ -207,7 +229,7 @@ internal sealed class Session : IDisposable
                 return;
             voices.Remove(gameVoice);
         }
-        Release(voice);
+        Release(voice, finished);
     }
 
     public bool Owns(object gameVoice)
@@ -220,10 +242,33 @@ internal sealed class Session : IDisposable
     public static float Distance(object gameVoice) =>
         (float)(GameAudio.Emitter(gameVoice)?.SourcePosition.Length() ?? 0);
 
-    private void Release(Voice voice)
+    /// <summary>
+    /// Hands a voice back. A one-shot the game played to its end is not
+    /// stopped: ours started later (it waits for the source's first paths),
+    /// so stopping it with the game's would cut its end, or all of it.
+    /// The source stays a while either way, so what it emitted still
+    /// arrives and rings out.
+    /// </summary>
+    private void Release(Voice voice, bool finished)
     {
-        Native.ra_stop(ctx, voice.Handle);
-        Native.ra_source_remove(ctx, voice.Source);
+        diag?.Released(voice.Handle, voice.CueName, frameCounter, voice.Played);
+        if (!finished || voice.LoopClip != 0)
+            Native.ra_stop(ctx, voice.Handle);
+        lock (retiring)
+            retiring.Enqueue((voice.Source, Environment.TickCount64 + RetireMs));
+    }
+
+    /// <summary>How long a released voice's source stays: its start may wait for its first paths, then its sound rings out.</summary>
+    private const long RetireMs = 2000;
+
+    private void RemoveRetired()
+    {
+        var now = Environment.TickCount64;
+        lock (retiring)
+        {
+            while (retiring.Count > 0 && retiring.Peek().due <= now)
+                Native.ra_source_remove(ctx, retiring.Dequeue().source);
+        }
     }
 
     private float Loudness(Voice voice) =>
@@ -270,8 +315,21 @@ internal sealed class Session : IDisposable
 
         if (frameCounter++ % 30 == 0)
         {
-            frame.Update(AnchorGrid(listener), listener);
-            geometry.Update(ctx, frame, listener, config.GeometryRadius);
+            var old = frame.Grid;
+            if (frame.Update(AnchorGrid(listener, frame.Grid), listener) && diag != null)
+            {
+                diag.FrameChanges++;
+                Diagnostics.Log(
+                    $"frame {old?.DisplayName ?? "world"} -> {frame.Grid?.DisplayName ?? "world"} at {listener}"
+                );
+            }
+            if (geometry.Update(ctx, frame, listener, config.GeometryRadius) && diag != null)
+            {
+                diag.Rebuilds++;
+                Diagnostics.Log(
+                    $"geometry rebuilt at frame {frameCounter}: {geometry.Boxes} boxes, {geometry.Reason}"
+                );
+            }
         }
         else
         {
@@ -294,11 +352,23 @@ internal sealed class Session : IDisposable
         }
 
         UpdateVoices();
+        if (diag != null)
+        {
+            if (geometry.Inside(listener))
+                diag.ListenerInside++;
+            Native.ra_stats(ctx, stats);
+            if (stats[0] > diag.MaxTickMs)
+                diag.MaxTickMs = stats[0];
+            diag.Update(ctx, frameCounter);
+        }
 
         if (config.ShowStats)
             DrawStats();
         if (LogStats && frameCounter % 300 == 0)
+        {
             MyLog.Default.WriteLine($"{Plugin.Name}: {StatsText().Replace("\n", " | ")}");
+            Diagnostics.Log(diag.Text());
+        }
     }
 
     private static readonly bool LogStats =
@@ -322,14 +392,16 @@ internal sealed class Session : IDisposable
                 voices.Remove(v.Game);
         }
         foreach (var v in finished)
-            Release(v);
+            Release(v, true);
+        RemoveRetired();
 
+        // A changed frame moves every source and the listener at once; the
+        // engine takes a move faster than sound as a jump (what was
+        // emitted before rings out where it was), so nothing restarts
         lock (voices)
         {
             foreach (var v in voices.Values)
             {
-                if (v.FrameVersion != frame.Version)
-                    Rebase(v);
                 SetPosition(v);
                 Native.ra_source_set(ctx, v.Source, position, 1);
                 UpdateGain(v);
@@ -338,30 +410,25 @@ internal sealed class Session : IDisposable
     }
 
     /// <summary>
-    /// The frame moved under the voice: a new source at the new place, so
-    /// the jump is not heard as motion. A loop restarts, a one-shot ends.
+    /// The grid the listener is in or on: the controlled ship, else the
+    /// grid it was on while it stays near it, else the biggest grid around
+    /// the camera. Staying keeps the frame from flipping where two grids'
+    /// boxes meet.
     /// </summary>
-    private void Rebase(Voice v)
-    {
-        v.FrameVersion = frame.Version;
-        Release(v);
-        SetPosition(v);
-        v.Source = Native.ra_source_add(ctx, position, Loudness(v));
-        v.Handle =
-            v.LoopClip != 0
-                ? Native.ra_play(ctx, v.Source, 0, v.LoopClip, 1f, GameAudio.FrequencyRatio(v.Game))
-                : 0;
-        v.Gain = -1;
-    }
-
-    /// <summary>The grid the listener is in or on: the controlled ship, else the biggest grid around the camera.</summary>
-    private static MyCubeGrid AnchorGrid(Vector3D listener)
+    private static MyCubeGrid AnchorGrid(Vector3D listener, MyCubeGrid current)
     {
         var controlled = MySession.Static?.ControlledEntity as MyEntity;
         if (controlled is MyCockpit cockpit)
             return cockpit.CubeGrid;
         if (controlled is MyCharacter character && character.Parent is MyCubeBlock seat)
             return seat.CubeGrid;
+
+        if (
+            current is { Closed: false, Physics: not null }
+            && current.PositionComp.WorldAABB.Inflate(AnchorKeepDistance).Contains(listener)
+                != ContainmentType.Disjoint
+        )
+            return current;
 
         MyCubeGrid best = null;
         var box = new BoundingBoxD(listener - 3, listener + 3);
@@ -380,6 +447,9 @@ internal sealed class Session : IDisposable
         return best;
     }
 
+    /// <summary>How far outside its bounding box the listener may go before the frame leaves a grid (m).</summary>
+    private const double AnchorKeepDistance = 10;
+
     private void DrawStats() =>
         MyRenderProxy.DebugDrawText2D(new Vector2(20, 200), StatsText(), Color.Yellow, 0.7f);
 
@@ -396,6 +466,6 @@ internal sealed class Session : IDisposable
                     audible++;
         }
         return $"Raytraced Audio: {count} voices ({audible} audible in XAudio2), {clips.Count} clips, {geometry.Boxes} boxes, {geometry.TerrainTriangles} terrain tris\n"
-            + $"tick {stats[0]:0.0} ms ({stats[1]:0} ticks), output load {stats[2] * 100:0}%, frame {(frame.Grid?.DisplayName ?? "world")}";
+            + $"tick {stats[0]:0.0} ms ({stats[1]:0} ticks), output load {stats[2] * 100:0}%, mixer rendering {stats[3]:0}, frame {(frame.Grid?.DisplayName ?? "world")}";
     }
 }
