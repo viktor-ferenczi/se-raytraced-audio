@@ -25,6 +25,27 @@ Run from the workspace root, one case at a time:
 The Space world spawns the character about 130 m from the nearest grid, so the
 teleport puts it 15 m from the "Visitor" ship.
 
+## Dropout scenario in Octahedron Design
+
+`lounge.py` stands next to the jukebox in Alpha Station's lounge of a copy of
+the offline Octahedron Design world, starts a track and checks the three
+dropouts of [SE-2824](https://tasks.cometworks.se/tasks/SE-2824):
+
+- a hop out of the station's box and back (two acoustic frame changes) must not
+  end the track;
+- every footstep of three laps around the jukebox must be heard, at most 10% of
+  them late (over 100 ms), with at most two geometry rebuilds;
+- four turns in place must not dip the capture more than 10 dB.
+
+It reuses the instance of `rig.py`, takes the world from
+`~/.config/SpaceEngineers/Saves/*/Octahedron Design` (or `RIG_OCT_WORLD`) and
+links its mods from the Steam Workshop folder (or `RIG_WORKSHOP`). It prints the
+numbers and PASS or FAIL.
+
+`RIG_SLOT_TASK` names another slot task, whose instance is
+`~/.se-test/<task>-c0`; `RIG_CLIENT` and `RIG_DATA` point at any other Pulsar
+and appdata folders. Both scripts take them.
+
 ## One-time setup
 
 1. `cargo build --release` in `native/raytraced-audio`.
@@ -51,8 +72,8 @@ loopback HTTP server and point the asset's `Url` at it; Pulsar needs
 `PULSAR_GITHUB_TOKEN` to fetch the private sources.
 
 ```bash
-RIG_INSTANCE=raytraced-audio-c1 RIG_EXPECT_NATIVE=/Bin/libraytraced_audio.so uv run ...
-RIG_INSTANCE=raytraced-audio-c1 RIG_EXPECT_REFUSED=1 uv run ...   # with a wrong Sha256
+RIG_CLIENT=~/.se-test/raytraced-audio-c1 RIG_EXPECT_NATIVE=/Bin/libraytraced_audio.so uv run ...
+RIG_CLIENT=~/.se-test/raytraced-audio-c1 RIG_EXPECT_REFUSED=1 uv run ...   # with a wrong Sha256
 ```
 
 For the DevFolder instance, `RIG_EXPECT_NATIVE=native/raytraced-audio/target/release`
@@ -65,4 +86,5 @@ checks that the locally built library was loaded.
 | `RAYTRACED_AUDIO_NATIVE` | file or folder of `libraytraced_audio.so`, searched first |
 | `RAYTRACED_AUDIO_NULL_OUTPUT=1` | render in real time into no device |
 | `RAYTRACED_AUDIO_CAPTURE` | append the whole output to this WAV every 500 ms |
-| `RAYTRACED_AUDIO_LOG_STATS=1` | log the statistics line every 300 frames |
+| `RAYTRACED_AUDIO_LOG_STATS=1` | log the statistics line every 300 frames, per-cue counters (started, taken over, heard, silent, inside the geometry), frame changes, rebuilds and the longest simulation tick |
+| `RAYTRACED_AUDIO_LOG_CUE` | with `LOG_STATS`, log every voice of this cue: where it started, its peak and how late it was first heard |

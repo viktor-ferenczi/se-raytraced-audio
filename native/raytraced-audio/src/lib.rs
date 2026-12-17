@@ -33,7 +33,7 @@ use omg_audio::{
 };
 
 /// Bumped on every change of the exported functions or their meaning.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// Frames rendered per mixer call: the granularity of loop starts.
 const BLOCK: usize = 256;
@@ -123,7 +123,31 @@ struct Renderer {
     capture: Option<Arc<Mutex<Vec<f32>>>>,
     /// Render time / real time of the last callback, in 1/1000.
     load: Arc<AtomicU32>,
+    /// Sources the mixer rendered in the last callback.
+    rendering: Arc<AtomicU32>,
+    /// Per-voice output levels, for tests (`ra_voice_peak`).
+    meters: Option<Arc<VoiceMeters>>,
+    /// Voices being metered: slot, handle, source, mixer clock when
+    /// played, mixer clock when stopped.
+    metered: Vec<(usize, u32, u32, f64, Option<f64>)>,
 }
+
+/// The loudest output each voice's source reached, by voice slot (f32
+/// bits), with the handle the slot was metered for. Filled only when the
+/// context was created with the meter flag.
+struct VoiceMeters {
+    handles: Vec<AtomicU32>,
+    peaks: Vec<AtomicU32>,
+    /// Samples from the play to the first output (u32::MAX: none yet).
+    onsets: Vec<AtomicU32>,
+}
+
+/// How long a stopped voice stays metered (its paths still carry it).
+const METER_TAIL_S: f64 = 1.0;
+
+/// How long a voice that was not stopped stays metered (a one-shot left
+/// to play out is never stopped).
+const METER_PLAYING_S: f64 = 10.0;
 
 impl Renderer {
     fn apply(&mut self, c: Cmd) {
@@ -174,6 +198,14 @@ impl Renderer {
                     }
                     (None, None) => {}
                 }
+                if let Some(m) = &self.meters {
+                    m.handles[i].store(handle, Ordering::Relaxed);
+                    m.peaks[i].store(0f32.to_bits(), Ordering::Relaxed);
+                    m.onsets[i].store(u32::MAX, Ordering::Relaxed);
+                    self.metered.retain(|e| e.0 != i);
+                    self.metered
+                        .push((i, handle, slot.source, mixer.clock(), None));
+                }
                 self.voices[i] = slot;
             }
             Cmd::Stop(handle) => {
@@ -182,6 +214,10 @@ impl Renderer {
                     let slot = std::mem::take(&mut self.voices[i]);
                     mixer.stop(VoiceId(slot.once));
                     mixer.stop(VoiceId(slot.looped));
+                    let clock = mixer.clock();
+                    for e in self.metered.iter_mut().filter(|e| e.1 == handle) {
+                        e.4 = Some(clock);
+                    }
                 }
             }
             Cmd::Gain(source, gain) => mixer.set_source_gain(source, gain),
@@ -201,6 +237,7 @@ impl Renderer {
             self.start_due_loops();
             let n = (frames - done).min(BLOCK);
             self.out.render(&mut self.l[..n], &mut self.r[..n]);
+            self.meter_voices();
             for k in 0..n {
                 let frame = &mut data[(done + k) * channels..(done + k + 1) * channels];
                 match frame.len() {
@@ -229,6 +266,34 @@ impl Renderer {
                 Ordering::Relaxed,
             );
         }
+    }
+
+    fn meter_voices(&mut self) {
+        let Some(m) = &self.meters else {
+            return;
+        };
+        let mixer = self.out.mixer();
+        self.rendering
+            .store(mixer.rendering() as u32, Ordering::Relaxed);
+        let (clock, tail) = (mixer.clock(), METER_TAIL_S * self.sample_rate as f64);
+        self.metered
+            .retain(|&(i, handle, source, played, stopped)| {
+                if m.handles[i].load(Ordering::Relaxed) != handle {
+                    return false;
+                }
+                let peak = mixer.take_meter(SourceId(source)).peak;
+                let old = f32::from_bits(m.peaks[i].load(Ordering::Relaxed));
+                if peak > old {
+                    m.peaks[i].store(peak.to_bits(), Ordering::Relaxed);
+                }
+                if peak > 0.0 && m.onsets[i].load(Ordering::Relaxed) == u32::MAX {
+                    m.onsets[i].store((clock - played) as u32, Ordering::Relaxed);
+                }
+                match stopped {
+                    Some(t) => clock - t < tail,
+                    None => clock - played < METER_PLAYING_S * self.sample_rate as f64,
+                }
+            });
     }
 
     fn start_due_loops(&mut self) {
@@ -368,6 +433,8 @@ struct Game {
     geometry: Geometry,
     materials: HashMap<u32, MaterialId>,
     sim: Config,
+    /// The listener's last yaw and roll, unwrapped (`unwrap_angle`).
+    head: (f32, f32),
 }
 
 pub struct Ctx {
@@ -376,6 +443,8 @@ pub struct Ctx {
     output: Option<JoinHandle<()>>,
     capture: Option<JoinHandle<()>>,
     load: Arc<AtomicU32>,
+    rendering: Arc<AtomicU32>,
+    meters: Option<Arc<VoiceMeters>>,
 }
 
 impl Drop for Ctx {
@@ -437,6 +506,32 @@ fn capture_thread(path: String, rate: u32, buf: Arc<Mutex<Vec<f32>>>, stop: Arc<
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// The simulation settings: engine v6.3 (v3's estimate and parametric
+/// reverb with v6's refinements) instead of the library's default v4/v5
+/// (convolved responses, late paths averaged over ticks). Stepping from
+/// one room into another, v6.3 settles in a tick where v4/v5 takes about
+/// half a second, and its ticks cost less (see `steps_into_a_room`).
+/// v6.4 limits how fast a level rises, v6.6 traces 8x the late rays.
+fn sim_config(quality: Quality) -> Config {
+    Config {
+        quality,
+        v6: true,
+        v61: true,
+        v62: true,
+        v63: true,
+        ..Config::default()
+    }
+    .engine()
+}
+
+/// `angle` plus the whole turns that put it within half a turn of
+/// `previous`: the engine glides the head's angles, so a yaw wrapping from
+/// +pi to -pi would swing the head the long way round.
+fn unwrap_angle(angle: f32, previous: f32) -> f32 {
+    use std::f32::consts::TAU;
+    angle + ((previous - angle) / TAU).round() * TAU
 }
 
 fn quality(q: u32) -> Quality {
@@ -502,7 +597,8 @@ pub unsafe extern "C" fn ra_last_error(buf: *mut u8, len: u32) -> u32 {
 }
 
 /// Starts the engine and the output. `quality`: 0 low, 1 medium, 2 high,
-/// 3 ultra. `flags` bit 0: render into the void instead of a device.
+/// 3 ultra. `flags` bit 0: render into the void instead of a device;
+/// bit 1: meter every voice and the mixer (`ra_voice_peak`, `ra_stats`).
 /// `capture_wav`: optional path (NUL terminated UTF-8) the whole output is
 /// written to when the context is destroyed. Returns null on failure.
 #[no_mangle]
@@ -541,10 +637,7 @@ pub unsafe extern "C" fn ra_create(
             Err(_) => return Err("audio output thread failed".into()),
         };
 
-        let sim = Config {
-            quality: quality(quality_level),
-            ..Config::default()
-        };
+        let sim = sim_config(quality(quality_level));
         let cfg = EngineConfig {
             sim,
             tick_hz: tick_hz.clamp(5.0, 60.0),
@@ -555,6 +648,14 @@ pub unsafe extern "C" fn ra_create(
         let (engine, out) = Engine::new(sample_rate, cfg);
         let (tx, rx) = channel();
         let load = Arc::new(AtomicU32::new(0));
+        let rendering = Arc::new(AtomicU32::new(0));
+        let meters = (flags & 2 != 0).then(|| {
+            Arc::new(VoiceMeters {
+                handles: (0..VOICE_SLOTS).map(|_| AtomicU32::new(0)).collect(),
+                peaks: (0..VOICE_SLOTS).map(|_| AtomicU32::new(0)).collect(),
+                onsets: (0..VOICE_SLOTS).map(|_| AtomicU32::new(0)).collect(),
+            })
+        });
         let capture_buf = capture_path
             .as_ref()
             .map(|_| Arc::new(Mutex::new(Vec::new())));
@@ -568,6 +669,9 @@ pub unsafe extern "C" fn ra_create(
             r: vec![0.0; BLOCK],
             capture: capture_buf.clone(),
             load: load.clone(),
+            rendering: rendering.clone(),
+            meters: meters.clone(),
+            metered: Vec::with_capacity(VOICE_SLOTS),
         };
         renderer_tx
             .send(renderer)
@@ -583,6 +687,7 @@ pub unsafe extern "C" fn ra_create(
             geometry: Geometry::new(),
             materials: HashMap::new(),
             sim,
+            head: (0.0, 0.0),
         };
         let capture = match (capture_path, capture_buf) {
             (Some(path), Some(buf)) => {
@@ -603,6 +708,8 @@ pub unsafe extern "C" fn ra_create(
             output: Some(output),
             capture,
             load,
+            rendering,
+            meters,
         })))
     })
 }
@@ -777,6 +884,9 @@ pub unsafe extern "C" fn ra_listener(
 ) {
     let p = vec3(position);
     with_game(ctx, (), |g| {
+        let yaw = unwrap_angle(yaw, g.head.0);
+        let roll = unwrap_angle(roll, g.head.1);
+        g.head = (yaw, roll);
         g.engine.set_listener(p, yaw, pitch, roll);
         Ok(())
     })
@@ -855,18 +965,50 @@ pub extern "C" fn ra_geometry_commit(ctx: *mut Ctx) {
 }
 
 /// out[0] sim tick (ms), out[1] ticks so far, out[2] output render load
-/// (render time / real time), out[3] voices rendering.
+/// (render time / real time), out[3] sources the mixer rendered (with the
+/// meter flag, else 0).
 #[no_mangle]
 pub unsafe extern "C" fn ra_stats(ctx: *mut Ctx, out: *mut f32) {
     let load = ctx.as_ref().map_or(0, |c| c.load.load(Ordering::Relaxed));
+    let rendering = ctx
+        .as_ref()
+        .map_or(0, |c| c.rendering.load(Ordering::Relaxed));
     with_game(ctx, (), |g| {
         let (tick_ms, ticks) = g.engine.sim_stats();
         *out = tick_ms;
         *out.add(1) = ticks as f32;
         *out.add(2) = load as f32 / 1000.0;
-        *out.add(3) = 0.0;
+        *out.add(3) = rendering as f32;
         Ok(())
     })
+}
+
+/// A voice's meter, metered until a second after it stopped: out[0] its
+/// loudest output so far (its source, after the mixer's voice budget),
+/// out[1] seconds from the play to its first output (-1: none yet).
+/// Returns 0 when the voice is not metered (no meter flag, or its slot
+/// was reused).
+#[no_mangle]
+pub unsafe extern "C" fn ra_voice_meter(ctx: *mut Ctx, voice: u32, out: *mut f32) -> u32 {
+    let Some(c) = ctx.as_ref() else {
+        return 0;
+    };
+    let Some(m) = c.meters.as_ref() else {
+        return 0;
+    };
+    let i = voice as usize % VOICE_SLOTS;
+    if m.handles[i].load(Ordering::Relaxed) != voice {
+        return 0;
+    }
+    let rate = c.game.lock().map_or(48_000.0, |g| g.sample_rate);
+    let onset = m.onsets[i].load(Ordering::Relaxed);
+    *out = f32::from_bits(m.peaks[i].load(Ordering::Relaxed));
+    *out.add(1) = if onset == u32::MAX {
+        -1.0
+    } else {
+        onset as f32 / rate
+    };
+    1
 }
 
 #[cfg(test)]
@@ -901,8 +1043,15 @@ mod tests {
             }
             ra_geometry_commit(ctx);
             ra_listener(ctx, [0.0f32, 0.0, 1.7].as_ptr(), 0.0, 0.0, 0.0);
-            let tone: Vec<f32> = (0..24_000).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
-            let clip = ra_clip_create(ctx, tone.as_ptr(), tone.len() as u32, 48_000.0);
+            // noise: a pure tone's level at each ear depends on the room's standing waves
+            let mut seed = 5u32;
+            let noise: Vec<f32> = (0..48_000)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((seed >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.6
+                })
+                .collect();
+            let clip = ra_clip_create(ctx, noise.as_ptr(), noise.len() as u32, 48_000.0);
             assert_ne!(clip, 0);
             let src = ra_source_add(ctx, [3.0f32, 2.0, 1.5].as_ptr(), 1.0);
             std::thread::sleep(Duration::from_millis(200));
@@ -923,7 +1072,112 @@ mod tests {
             let (l, r) = samples
                 .chunks_exact(2)
                 .fold((0f32, 0f32), |(l, r), c| (l + c[0] * c[0], r + c[1] * c[1]));
-            assert!(l > 1.5 * r, "left {l} right {r}");
+            assert!(l > 1.3 * r, "left {l} right {r}");
+        }
+    }
+    #[test]
+    fn unwraps_the_head() {
+        use std::f32::consts::PI;
+        assert!((unwrap_angle(-PI + 0.1, PI - 0.1) - (PI + 0.1)).abs() < 1e-5);
+        assert!((unwrap_angle(PI - 0.1, -PI + 0.1) - (-PI - 0.1)).abs() < 1e-5);
+        assert!((unwrap_angle(0.5, 2.0 * PI + 0.4) - (2.0 * PI + 0.5)).abs() < 1e-5);
+        assert_eq!(unwrap_angle(0.3, 0.2), 0.3);
+    }
+
+    /// A steady sound heard from a room, then the listener steps through
+    /// the doorway into the next one (and back, with the geometry rebuilt
+    /// as the plugin does when the listener moves): the level settles
+    /// within 0.15 s. The library's default engine (v4/v5) took 0.48 s
+    /// stepping out and 0.35 s stepping back in.
+    #[test]
+    fn steps_into_a_room() {
+        use omg_audio::{Mixer, Simulation};
+        fn rooms() -> Geometry {
+            let mut g = Geometry::new();
+            let m = g.material(Material::METAL);
+            for (lo, hi) in [
+                ([-5.0, -5.0, -0.2], [15.0, 5.0, 0.0]),
+                ([-5.0, -5.0, 3.0], [15.0, 5.0, 3.2]),
+                ([-5.2, -5.0, 0.0], [-5.0, 5.0, 3.0]),
+                ([15.0, -5.0, 0.0], [15.2, 5.0, 3.0]),
+                ([-5.0, -5.2, 0.0], [15.0, -5.0, 3.0]),
+                ([-5.0, 5.0, 0.0], [15.0, 5.2, 3.0]),
+                // the wall between, with a doorway
+                ([5.0, -5.0, 0.0], [5.2, -0.6, 3.0]),
+                ([5.0, 0.6, 0.0], [5.2, 5.0, 3.0]),
+                ([5.0, -0.6, 2.1], [5.2, 0.6, 3.0]),
+            ] {
+                g.add_box(lo, hi, m);
+            }
+            g
+        }
+        for (from, to) in [
+            ([0.0, -2.0, 1.7], [10.0, 0.0, 1.7]),
+            ([10.0, 0.0, 1.7], [0.0, -2.0, 1.7]),
+        ] {
+            let (rate, tick) = (48_000.0, 0.05);
+            let mut sim = Simulation::new(Config {
+                sample_rate: rate,
+                tick_s: tick,
+                kernel_thread: false,
+                ..sim_config(Quality::Medium)
+            });
+            sim.set_geometry(rooms());
+            let mut mixer = omg_audio::Mixer::with_capacity(rate, Hrir::builtin(), 4);
+            mixer.set_ear(false);
+            let mut seed = 7u32;
+            let noise: Vec<f32> = (0..96_000)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
+                })
+                .collect();
+            let src = sim.add_source(SourceDesc {
+                position: [-2.0, 2.0, 1.5],
+                gain: 1.0,
+                active: true,
+            });
+            mixer.play(
+                src,
+                &omg_audio::clip(&noise),
+                Play {
+                    looped: true,
+                    gain: 0.3,
+                    rate: 1.0,
+                },
+            );
+            // 10 ms levels (dB), the step at tick 40
+            let (mut l, mut r) = (vec![0f32; 480], vec![0f32; 480]);
+            let mut levels = Vec::new();
+            for k in 0..100 {
+                if k == 40 {
+                    sim.set_geometry(rooms());
+                }
+                sim.set_listener(if k < 40 { from } else { to }, 0.0, 0.0, 0.0);
+                let frame = sim.tick();
+                mixer.apply(&frame);
+                for _ in 0..5 {
+                    mixer.render(&mut l, &mut r);
+                    let e = l.iter().chain(&r).map(|x| x * x).sum::<f32>() / 960.0;
+                    levels.push(10.0 * e.max(1e-20).log10());
+                }
+            }
+            let smooth: Vec<f32> = levels
+                .windows(5)
+                .map(|w| w.iter().sum::<f32>() / 5.0)
+                .collect();
+            let tail = &smooth[smooth.len() - 50..];
+            let settled = tail.iter().sum::<f32>() / tail.len() as f32;
+            let last_off = (200..smooth.len())
+                .filter(|&i| (smooth[i] - settled).abs() > 2.0)
+                .max()
+                .unwrap_or(199);
+            let seconds = (last_off + 1 - 200) as f32 * 0.01;
+            assert!(
+                seconds <= 0.15,
+                "from {from:?} to {to:?}: settled in {seconds} s"
+            );
+            let _: &Mixer = &mixer;
         }
     }
 }

@@ -9,8 +9,8 @@ Options (environment):
     RIG_REALISTIC=1                switch the copy to realistic sound
     RIG_EXPECT_NO_VOICES=1         pass only if no voice was taken over (realistic in vacuum)
     RIG_TELEPORT=x,y,z             move the character there once the world is loaded
-    RIG_INSTANCE=name              Pulsar instance ~/.se-test/<name> and its appdata
-                                   ~/.se-test/<name>-data (default raytraced-audio-c0)
+    RIG_SLOT_TASK=raytraced-audio  slot task name; the instance is ~/.se-test/<task>-c0 and its -data
+    RIG_CLIENT, RIG_DATA           other Pulsar and appdata folders
     RIG_EXPECT_NATIVE=text         the native library path logged must contain this
     RIG_EXPECT_REFUSED=1           pass only if Pulsar refused the native asset's hash
                                    and the plugin never started
@@ -38,10 +38,9 @@ from se_remote import RemoteAPI  # noqa: E402
 
 WORKSPACE = Path.home() / "ws/se"
 REPO = WORKSPACE / "se1/plugins/se-raytraced-audio"
-SLOT_TASK = "raytraced-audio"
-INSTANCE = os.environ.get("RIG_INSTANCE", "raytraced-audio-c0")
-CLIENT = Path.home() / ".se-test" / INSTANCE
-DATA = Path.home() / ".se-test" / f"{INSTANCE}-data"
+SLOT_TASK = os.environ.get("RIG_SLOT_TASK", "raytraced-audio")
+CLIENT = Path(os.environ.get("RIG_CLIENT", Path.home() / f".se-test/{SLOT_TASK}-c0"))
+DATA = Path(os.environ.get("RIG_DATA", f"{CLIENT}-data"))
 WORLD_NAME = os.environ.get("RIG_WORLD", "RemoteAPITestEarthPlanet")
 WORLDS = Path.home() / ".config/SpaceEngineers/Saves/1234567892"
 REALISTIC = os.environ.get("RIG_REALISTIC") == "1"

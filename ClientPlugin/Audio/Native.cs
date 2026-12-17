@@ -15,7 +15,7 @@ namespace ClientPlugin.Audio;
 internal static class Native
 {
     private const string Lib = "raytraced_audio";
-    public const uint AbiVersion = 1;
+    public const uint AbiVersion = 2;
 
     public static bool IsWindows => Path.DirectorySeparatorChar == '\\';
     public static string FileName => IsWindows ? "raytraced_audio.dll" : "libraytraced_audio.so";
@@ -194,6 +194,10 @@ internal static class Native
 
     [DllImport(Lib)]
     public static extern void ra_stats(IntPtr ctx, float[] stats);
+
+    /// <summary>A voice's loudest output so far and the seconds to its first output (-1: none yet); 0 if it is not metered (see the meter flag of ra_create).</summary>
+    [DllImport(Lib)]
+    public static extern uint ra_voice_meter(IntPtr ctx, uint voice, float[] meter);
 }
 
 /// <summary>Material presets, in the order the native library maps them.</summary>

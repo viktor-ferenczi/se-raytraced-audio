@@ -21,6 +21,9 @@ Linux only for now (Pulsar Interim, .NET 10). The Windows build is planned.
 - The native library (`native/raytraced-audio`, Rust) wraps omg-audio behind a C
   ABI, runs its simulation thread and plays the binaural mix on an output stream
   of its own (cpal). The game volume, mute and pause apply to it.
+- The engine uses omg-audio's parametric late reverb (its v6 to v6.3 flags)
+  instead of the default averaged one, so the sound settles in a few hundredths
+  of a second after you step into another room, not in half a second.
 
 ## Sound modes
 
@@ -44,6 +47,9 @@ The world's sound mode is honored because the game keeps making those choices:
   under the listener on planets.
 - The game's Doppler toggle is not followed: the engine's Doppler comes from
   motion.
+- A door opening or closing, a moving subgrid or walking half the
+  geometry radius rebuilds the geometry. The first trace after a rebuild takes
+  about half a second, and sounds that start meanwhile are heard late.
 
 ## Building
 

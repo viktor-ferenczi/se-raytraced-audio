@@ -68,10 +68,13 @@ internal sealed class GeometryBuilder
         AcousticMaterial,
         (List<float> vertices, List<uint> indices)
     > meshes = new();
+    private readonly Dictionary<MyCubeGrid, HashSet<Vector3I>> solid = new();
     private long lastSignature;
     private int frameVersion = -1;
+    private Vector3 builtAt;
 
     public int Boxes { get; private set; }
+    public string Reason { get; private set; } = "";
     public int TerrainTriangles { get; private set; }
 
     /// <summary>Rebuilds and commits the geometry if it changed; returns true if it did.</summary>
@@ -81,11 +84,26 @@ internal sealed class GeometryBuilder
         entities.Clear();
         MyGamePruningStructure.GetAllTopMostEntitiesInSphere(ref sphere, entities);
 
-        var signature = Signature(frame, listener, radius);
-        if (signature == lastSignature && frame.Version == frameVersion)
+        // Every rebuild costs the engine a long tick (its caches start
+        // over) and late sound for whatever starts meanwhile, so the
+        // listener moving only rebuilds once it is half the radius from
+        // where the geometry was last built around. A quarter rebuilt on
+        // every lap of a 16 m room.
+        var signature = Signature(frame);
+        var at = frame.Point(listener);
+        if (
+            signature == lastSignature
+            && frame.Version == frameVersion
+            && Vector3.Distance(at, builtAt) < radius / 2
+        )
             return false;
+        Reason =
+            signature != lastSignature ? "grids changed"
+            : frame.Version != frameVersion ? "new frame"
+            : $"moved {Vector3.Distance(at, builtAt):F1} m";
         lastSignature = signature;
         frameVersion = frame.Version;
+        builtAt = at;
 
         foreach (var m in meshes.Values)
         {
@@ -93,6 +111,7 @@ internal sealed class GeometryBuilder
             m.indices.Clear();
         }
         Boxes = 0;
+        solid.Clear();
         foreach (var e in entities)
         {
             if (e is MyCubeGrid grid && Include(grid))
@@ -119,11 +138,27 @@ internal sealed class GeometryBuilder
         return true;
     }
 
+    /// <summary>Is this world point inside a cell of the last built geometry?</summary>
+    public bool Inside(Vector3D world)
+    {
+        foreach (var kv in solid)
+        {
+            if (kv.Key.Closed)
+                continue;
+            var local =
+                Vector3D.Transform(world, kv.Key.PositionComp.WorldMatrixNormalizedInv)
+                / kv.Key.GridSize;
+            if (kv.Value.Contains(Vector3I.Round(local)))
+                return true;
+        }
+        return false;
+    }
+
     private static bool Include(MyCubeGrid grid) =>
         grid.Physics != null && grid.Projector == null && !grid.Closed;
 
-    /// <summary>What the geometry is made of: grids, their blocks and doors, where they sit in the frame, and the listener's coarse position.</summary>
-    private long Signature(AcousticFrame frame, Vector3D listener, float radius)
+    /// <summary>What the geometry is made of: grids, their blocks and doors, and where they sit in the frame.</summary>
+    private long Signature(AcousticFrame frame)
     {
         unchecked
         {
@@ -147,11 +182,6 @@ internal sealed class GeometryBuilder
                     + (long)Math.Round(f.Y * 50) * 37
                     + (long)Math.Round(f.Z * 50);
             }
-            var cell = frame.Point(listener) / (radius / 4);
-            h =
-                h * 31 + (long)Math.Round(cell.X) * 73856093
-                ^ (long)Math.Round(cell.Y) * 19349663
-                ^ (long)Math.Round(cell.Z) * 83492791;
             return h;
         }
     }
@@ -210,6 +240,7 @@ internal sealed class GeometryBuilder
                 cells[new Vector3I(x, y, z)] = material.Value;
         }
 
+        solid[grid] = new HashSet<Vector3I>(cells.Keys);
         var toWorld = grid.PositionComp.WorldMatrixRef;
         foreach (var kv in cells)
         {
