@@ -46,6 +46,26 @@ numbers and PASS or FAIL.
 `~/.se-test/<task>-c0`; `RIG_CLIENT` and `RIG_DATA` point at any other Pulsar
 and appdata folders. Both scripts take them.
 
+## Hand tool stop scenario
+
+`tools.py` covers [SE-2838](https://tasks.cometworks.se/tasks/SE-2838). In open
+space in `RemoteAPITestSpace` it equips the hand drill and the grinder, first in
+first person, then in third person. It aims each at the sky, holds it for 4 s,
+releases it and listens for 3 s more. The game's own mix is recorded with the
+Remote plugin's `--audio-file` and the plugin's output with its capture. For
+each tool it prints the level of the loop, the level of the loudest 50 ms of
+the stop (the shut-down sample) and the left/right balance of both, then PASS
+or FAIL:
+
+- no stop may be more than 6 dB louder than its loop (the game alone gives
+  up to +3 dB, the plugin before the fix +16 to +22 dB);
+- in first person no voice of the tool may be taken over: the game plays its
+  start and loop 2D, so the stop has to be 2D as well.
+
+`RIG_PLUGIN_OFF=1` records the game alone (the plugin's `Enabled` is set to
+false) as the baseline. The script turns the game's music off in the
+instance's `SpaceEngineers.cfg`, because it would be measured with the tools.
+
 ## One-time setup
 
 1. `cargo build --release` in `native/raytraced-audio`.

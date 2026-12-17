@@ -35,7 +35,10 @@ The world's sound mode is honored because the game keeps making those choices:
   carried through the structure you touch in vacuum, stay with the game. Only
   sound carried by air is traced.
 
-2D sounds, HUD, music and voice chat are never touched.
+2D sounds, HUD, music and voice chat are never touched. That includes the
+tool in your hands in first person: the game plays a hand drill's or a grinder's
+start and loop 2D. Its shut-down sample is kept 2D too, although the game
+itself would switch it to 3D at the tool.
 
 ## Known limitations
 
