@@ -1,9 +1,13 @@
-﻿using System.Reflection;
+﻿using System;
+using System.Reflection;
+using ClientPlugin.Audio;
 using ClientPlugin.Settings;
 using ClientPlugin.Settings.Layouts;
 using HarmonyLib;
+using Sandbox.Game.World;
 using Sandbox.Graphics.GUI;
 using VRage.Plugins;
+using VRage.Utils;
 
 // Define assembly version when compiled by Pulsar
 #if !LOCAL_BUILD
@@ -16,7 +20,7 @@ namespace ClientPlugin;
 // ReSharper disable once UnusedType.Global
 public class Plugin : IPlugin
 {
-    public const string Name = "ClientPluginTemplate";
+    public const string Name = "RaytracedAudio";
     public static Plugin Instance { get; private set; }
     private SettingsGenerator settingsGenerator;
 
@@ -28,22 +32,51 @@ public class Plugin : IPlugin
         Instance = this;
         Instance.settingsGenerator = new SettingsGenerator();
 
-        // TODO: Put your one time initialization code here.
         var harmony = new Harmony(Name);
         harmony.PatchAll(Assembly.GetExecutingAssembly());
     }
 
     public void Dispose()
     {
-        // TODO: Save state and close resources here, called when the game exits (not guaranteed!)
         // IMPORTANT: Do NOT call harmony.UnpatchAll() here! It may break other plugins.
-
+        Session.Current?.Dispose();
         Instance = null;
     }
 
+    private bool startFailed;
+
     public void Update()
     {
-        // TODO: Put your update code here. It is called on every simulation frame!
+        var inWorld =
+            MySession.Static != null
+            && MySession.Static.Ready
+            && !Sandbox.Engine.Platform.Game.IsDedicated;
+        var session = Audio.Session.Current;
+        if (!inWorld || !Config.Current.Enabled)
+        {
+            session?.Dispose();
+            startFailed = false;
+            return;
+        }
+
+        if (session == null)
+        {
+            if (startFailed)
+                return;
+            startFailed = !Audio.Session.Start();
+            return;
+        }
+
+        try
+        {
+            session.Update();
+        }
+        catch (Exception e)
+        {
+            MyLog.Default.WriteLine($"{Name}: disabled after an error: {e}");
+            session.Dispose();
+            startFailed = true;
+        }
     }
 
     // ReSharper disable once UnusedMember.Global
@@ -53,9 +86,9 @@ public class Plugin : IPlugin
         MyGuiSandbox.AddScreen(Instance.settingsGenerator.Dialog);
     }
 
-    //TODO: Uncomment and use this method to load asset files
-    /*public void LoadAssets(string folder)
+    // ReSharper disable once UnusedMember.Global
+    public void LoadAssets(string folder)
     {
-
-    }*/
+        Native.AssetFolder = folder;
+    }
 }

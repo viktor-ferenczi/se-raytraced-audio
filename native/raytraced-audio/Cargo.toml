@@ -1,0 +1,22 @@
+[package]
+name = "raytraced-audio"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "C ABI over omg-audio for the Raytraced Audio Space Engineers plugin"
+publish = false
+
+[lib]
+name = "raytraced_audio"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+omg-audio = { path = "../omg-audio/crates/omg-audio" }
+cpal = "0.18"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# Its own workspace: not a member of omg-audio's
+[workspace]

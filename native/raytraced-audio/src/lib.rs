@@ -1,0 +1,929 @@
+//! C ABI over omg-audio for the Raytraced Audio plugin.
+//!
+//! The plugin (C#) owns the game side: it builds the acoustic geometry,
+//! moves sources and the listener, and starts and stops voices. This
+//! library owns the simulation thread (omg-audio's `threaded::Engine`) and
+//! an output stream of its own (cpal: ALSA/PipeWire on Linux, WASAPI on
+//! Windows), so the rendered binaural mix never passes through the game's
+//! XAudio2 voice graph.
+//!
+//! Coordinates are omg-audio's: meters, right-handed, +z up. Every
+//! function is safe to call from any thread; calls are serialized by a
+//! mutex. Functions return 0 (or a handle) on failure and record the
+//! reason for `ra_last_error`.
+
+// Every export takes pointers from the C# side; their contracts are in the doc comments
+// and mirrored in ClientPlugin/Audio/Native.cs.
+#![allow(clippy::missing_safety_doc)]
+
+use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use omg_audio::mixer::ClipPower;
+use omg_audio::threaded::{AudioOut, Engine, EngineConfig};
+use omg_audio::{
+    Clip, Config, Geometry, Hrir, Material, MaterialId, Play, Quality, SourceDesc, SourceId,
+    VoiceId,
+};
+
+/// Bumped on every change of the exported functions or their meaning.
+pub const ABI_VERSION: u32 = 1;
+
+/// Frames rendered per mixer call: the granularity of loop starts.
+const BLOCK: usize = 256;
+
+/// Voice handles live in a fixed table on the audio thread.
+const VOICE_SLOTS: usize = 4096;
+
+static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
+
+fn set_error(msg: impl Into<String>) {
+    *LAST_ERROR.lock().unwrap() = msg.into();
+}
+
+/// Runs `f`, turning a panic into `fallback` and a recorded error.
+fn guard<T>(fallback: T, f: impl FnOnce() -> Result<T, String>) -> T {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            set_error(e);
+            fallback
+        }
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".into());
+            set_error(format!("panic: {msg}"));
+            fallback
+        }
+    }
+}
+
+// ---- material presets (the plugin passes the index) ----------------------
+
+fn preset(index: u32) -> Material {
+    match index {
+        0 => Material::METAL,
+        1 => Material::GLASS,
+        2 => Material::HEAVY_GLASS,
+        3 => Material::DOOR,
+        4 => Material::HEAVY_DOOR,
+        5 => Material::ROCK,
+        6 => Material::EARTH,
+        7 => Material::CONCRETE,
+        8 => Material::CARPET,
+        9 => Material::STONE,
+        _ => Material::WOOD,
+    }
+}
+
+// ---- the audio thread ----------------------------------------------------
+
+enum Cmd {
+    Power(Clip, Box<ClipPower>),
+    Play {
+        handle: u32,
+        source: SourceId,
+        start: Option<Clip>,
+        looped: Option<Clip>,
+        gain: f32,
+        rate: f32,
+    },
+    Stop(u32),
+    Gain(SourceId, f32),
+    Master(f32),
+}
+
+#[derive(Default)]
+struct VoiceSlot {
+    handle: u32,
+    source: u32,
+    once: u32,
+    looped: u32,
+    /// The loop part waiting for the start part to end: clip, due (mixer clock, samples), gain, rate.
+    pending: Option<(Clip, f64, f32, f32)>,
+}
+
+struct Renderer {
+    out: AudioOut,
+    rx: Receiver<Cmd>,
+    voices: Vec<VoiceSlot>,
+    pending: Vec<usize>,
+    sample_rate: f32,
+    l: Vec<f32>,
+    r: Vec<f32>,
+    capture: Option<Arc<Mutex<Vec<f32>>>>,
+    /// Render time / real time of the last callback, in 1/1000.
+    load: Arc<AtomicU32>,
+}
+
+impl Renderer {
+    fn apply(&mut self, c: Cmd) {
+        let mixer = self.out.mixer();
+        match c {
+            Cmd::Power(clip, power) => mixer.add_clip_power(&clip, *power),
+            Cmd::Play {
+                handle,
+                source,
+                start,
+                looped,
+                gain,
+                rate,
+            } => {
+                let i = handle as usize % VOICE_SLOTS;
+                let old = std::mem::take(&mut self.voices[i]);
+                mixer.stop(VoiceId(old.once));
+                mixer.stop(VoiceId(old.looped));
+                let mut slot = VoiceSlot {
+                    handle,
+                    source: source.0,
+                    ..Default::default()
+                };
+                let play = Play {
+                    looped: false,
+                    gain,
+                    rate,
+                };
+                match (start, looped) {
+                    (Some(s), Some(l)) => {
+                        slot.once = mixer.play(source, &s, play).0;
+                        let due = mixer.clock() + s.len() as f64 / rate.max(0.25) as f64;
+                        slot.pending = Some((l, due, gain, rate));
+                        self.pending.push(i);
+                    }
+                    (Some(s), None) => slot.once = mixer.play(source, &s, play).0,
+                    (None, Some(l)) => {
+                        slot.looped = mixer
+                            .play(
+                                source,
+                                &l,
+                                Play {
+                                    looped: true,
+                                    ..play
+                                },
+                            )
+                            .0
+                    }
+                    (None, None) => {}
+                }
+                self.voices[i] = slot;
+            }
+            Cmd::Stop(handle) => {
+                let i = handle as usize % VOICE_SLOTS;
+                if self.voices[i].handle == handle {
+                    let slot = std::mem::take(&mut self.voices[i]);
+                    mixer.stop(VoiceId(slot.once));
+                    mixer.stop(VoiceId(slot.looped));
+                }
+            }
+            Cmd::Gain(source, gain) => mixer.set_source_gain(source, gain),
+            Cmd::Master(gain) => mixer.set_master(gain),
+        }
+    }
+
+    /// Fills an interleaved buffer of `channels` channels.
+    fn render(&mut self, data: &mut [f32], channels: usize) {
+        let started = Instant::now();
+        let frames = data.len() / channels.max(1);
+        let mut done = 0;
+        while done < frames {
+            while let Ok(c) = self.rx.try_recv() {
+                self.apply(c);
+            }
+            self.start_due_loops();
+            let n = (frames - done).min(BLOCK);
+            self.out.render(&mut self.l[..n], &mut self.r[..n]);
+            for k in 0..n {
+                let frame = &mut data[(done + k) * channels..(done + k + 1) * channels];
+                match frame.len() {
+                    1 => frame[0] = 0.5 * (self.l[k] + self.r[k]),
+                    _ => {
+                        frame[0] = self.l[k];
+                        frame[1] = self.r[k];
+                        frame[2..].fill(0.0);
+                    }
+                }
+            }
+            if let Some(cap) = &self.capture {
+                if let Ok(mut buf) = cap.try_lock() {
+                    for k in 0..n {
+                        buf.push(self.l[k]);
+                        buf.push(self.r[k]);
+                    }
+                }
+            }
+            done += n;
+        }
+        let real = frames as f32 / self.sample_rate;
+        if real > 0.0 {
+            self.load.store(
+                (started.elapsed().as_secs_f32() / real * 1000.0) as u32,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    fn start_due_loops(&mut self) {
+        let mut k = 0;
+        while k < self.pending.len() {
+            let i = self.pending[k];
+            let mixer = self.out.mixer();
+            let due = match &self.voices[i].pending {
+                Some((_, due, _, _)) => *due,
+                None => {
+                    self.pending.swap_remove(k);
+                    continue;
+                }
+            };
+            if mixer.clock() + BLOCK as f64 >= due {
+                let slot = &mut self.voices[i];
+                let (clip, _, gain, rate) = slot.pending.take().unwrap();
+                slot.looped = mixer
+                    .play(
+                        SourceId(slot.source),
+                        &clip,
+                        Play {
+                            looped: true,
+                            gain,
+                            rate,
+                        },
+                    )
+                    .0;
+                self.pending.swap_remove(k);
+            } else {
+                k += 1;
+            }
+        }
+    }
+}
+
+/// Opens the output and runs it until `stop` is set. Sends the sample
+/// rate back, then waits for the renderer.
+fn output_thread(
+    rate_tx: Sender<Result<f32, String>>,
+    renderer_rx: Receiver<Renderer>,
+    stop: Arc<AtomicBool>,
+    null_output: bool,
+) {
+    if !null_output {
+        let opened = (|| -> Result<(cpal::Device, cpal::SupportedStreamConfig), String> {
+            let host = cpal::default_host();
+            let device = host
+                .default_output_device()
+                .ok_or("no default output device")?;
+            let config = device.default_output_config().map_err(|e| e.to_string())?;
+            Ok((device, config))
+        })();
+        match opened {
+            Ok((device, config)) => {
+                let channels = config.channels() as usize;
+                let _ = rate_tx.send(Ok(config.sample_rate() as f32));
+                let Ok(mut renderer) = renderer_rx.recv() else {
+                    return;
+                };
+                let stream_config: cpal::StreamConfig = config.config();
+                let stream = match config.sample_format() {
+                    cpal::SampleFormat::F32 => device.build_output_stream(
+                        stream_config,
+                        move |data: &mut [f32], _| renderer.render(data, channels),
+                        |e| set_error(format!("output stream: {e}")),
+                        None,
+                    ),
+                    _ => {
+                        let mut scratch = vec![0f32; 1 << 16];
+                        device.build_output_stream(
+                            stream_config,
+                            move |data: &mut [i16], _| {
+                                if scratch.len() < data.len() {
+                                    scratch.resize(data.len(), 0.0);
+                                }
+                                let buf = &mut scratch[..data.len()];
+                                renderer.render(buf, channels);
+                                for (d, s) in data.iter_mut().zip(buf.iter()) {
+                                    *d = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                                }
+                            },
+                            |e| set_error(format!("output stream: {e}")),
+                            None,
+                        )
+                    }
+                };
+                match stream {
+                    Ok(s) => {
+                        if let Err(e) = s.play() {
+                            set_error(format!("output play: {e}"));
+                        }
+                        while !stop.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        drop(s);
+                    }
+                    Err(e) => set_error(format!("output stream: {e}")),
+                }
+                return;
+            }
+            Err(e) => {
+                let _ = rate_tx.send(Err(e));
+                return;
+            }
+        }
+    }
+
+    // No device: render in real time into the void (tests, capture)
+    let sample_rate = 48_000.0;
+    let _ = rate_tx.send(Ok(sample_rate));
+    let Ok(mut renderer) = renderer_rx.recv() else {
+        return;
+    };
+    let mut buf = vec![0f32; 2 * 480];
+    let start = Instant::now();
+    let mut rendered = 0u64;
+    while !stop.load(Ordering::Relaxed) {
+        renderer.render(&mut buf, 2);
+        rendered += 480;
+        let due = Duration::from_secs_f64(rendered as f64 / sample_rate as f64);
+        if let Some(wait) = due.checked_sub(start.elapsed()) {
+            std::thread::sleep(wait);
+        }
+    }
+}
+
+// ---- the game side -------------------------------------------------------
+
+struct Game {
+    engine: Engine,
+    tx: Sender<Cmd>,
+    clips: HashMap<u32, Clip>,
+    next_clip: u32,
+    next_voice: u32,
+    sample_rate: f32,
+    geometry: Geometry,
+    materials: HashMap<u32, MaterialId>,
+    sim: Config,
+}
+
+pub struct Ctx {
+    game: Mutex<Game>,
+    stop: Arc<AtomicBool>,
+    output: Option<JoinHandle<()>>,
+    capture: Option<JoinHandle<()>>,
+    load: Arc<AtomicU32>,
+}
+
+impl Drop for Ctx {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for t in [self.output.take(), self.capture.take()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = t.join();
+        }
+    }
+}
+
+/// 32-bit float stereo WAV header for `data_len` bytes of samples.
+fn wav_header(rate: u32, data_len: u32) -> [u8; 44] {
+    let mut b = [0u8; 44];
+    let mut put = |at: usize, bytes: &[u8]| b[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0, b"RIFF");
+    put(4, &(36 + data_len).to_le_bytes());
+    put(8, b"WAVEfmt ");
+    put(16, &16u32.to_le_bytes());
+    put(20, &3u16.to_le_bytes()); // IEEE float
+    put(22, &2u16.to_le_bytes());
+    put(24, &rate.to_le_bytes());
+    put(28, &(rate * 8).to_le_bytes());
+    put(32, &8u16.to_le_bytes());
+    put(34, &32u16.to_le_bytes());
+    put(36, b"data");
+    put(40, &data_len.to_le_bytes());
+    b
+}
+
+/// Appends the captured output to a WAV file twice a second, so a client
+/// that is killed still leaves a readable file (its header is fixed at the end).
+fn capture_thread(path: String, rate: u32, buf: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>) {
+    use std::io::{Seek, SeekFrom, Write};
+    let Ok(mut file) = std::fs::File::create(&path) else {
+        set_error(format!("cannot create {path}"));
+        return;
+    };
+    let _ = file.write_all(&wav_header(rate, 0));
+    let mut written = 0u32;
+    let mut chunk = Vec::new();
+    loop {
+        let stopping = stop.load(Ordering::Relaxed);
+        std::mem::swap(&mut chunk, &mut *buf.lock().unwrap());
+        let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
+        chunk.clear();
+        if file.write_all(&bytes).is_ok() {
+            written = written.saturating_add(bytes.len() as u32);
+            let _ = file
+                .seek(SeekFrom::Start(0))
+                .and_then(|_| file.write_all(&wav_header(rate, written)));
+            let _ = file.seek(SeekFrom::End(0));
+        }
+        if stopping {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn quality(q: u32) -> Quality {
+    match q {
+        0 => Quality::Low,
+        1 => Quality::Medium,
+        3 => Quality::Ultra,
+        _ => Quality::High,
+    }
+}
+
+/// Catmull-Rom resampling of a mono clip to `to` Hz.
+fn resample(samples: &[f32], from: f32, to: f32) -> Vec<f32> {
+    if samples.is_empty() || (from - to).abs() < 0.5 {
+        return samples.to_vec();
+    }
+    let step = from as f64 / to as f64;
+    let n = ((samples.len() as f64) / step).floor() as usize;
+    let at = |i: isize| samples[i.clamp(0, samples.len() as isize - 1) as usize];
+    (0..n)
+        .map(|k| {
+            let x = k as f64 * step;
+            let i = x.floor() as isize;
+            let t = (x - i as f64) as f32;
+            let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+            p1 + 0.5
+                * t
+                * (p2 - p0
+                    + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))
+        })
+        .collect()
+}
+
+fn with_game<T>(ctx: *mut Ctx, fallback: T, f: impl FnOnce(&mut Game) -> Result<T, String>) -> T {
+    guard(fallback, || {
+        let ctx = unsafe { ctx.as_ref() }.ok_or("null context")?;
+        let mut game = ctx.game.lock().map_err(|_| "poisoned")?;
+        f(&mut game)
+    })
+}
+
+unsafe fn vec3(p: *const f32) -> [f32; 3] {
+    [*p, *p.add(1), *p.add(2)]
+}
+
+// ---- exports -------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn ra_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+/// Copies the last error (UTF-8, NUL terminated) into `buf`; returns its full length.
+#[no_mangle]
+pub unsafe extern "C" fn ra_last_error(buf: *mut u8, len: u32) -> u32 {
+    let msg = LAST_ERROR.lock().map(|m| m.clone()).unwrap_or_default();
+    if !buf.is_null() && len > 0 {
+        let n = msg.len().min(len as usize - 1);
+        std::ptr::copy_nonoverlapping(msg.as_ptr(), buf, n);
+        *buf.add(n) = 0;
+    }
+    msg.len() as u32
+}
+
+/// Starts the engine and the output. `quality`: 0 low, 1 medium, 2 high,
+/// 3 ultra. `flags` bit 0: render into the void instead of a device.
+/// `capture_wav`: optional path (NUL terminated UTF-8) the whole output is
+/// written to when the context is destroyed. Returns null on failure.
+#[no_mangle]
+pub unsafe extern "C" fn ra_create(
+    quality_level: u32,
+    tick_hz: f32,
+    flags: u32,
+    capture_wav: *const u8,
+) -> *mut Ctx {
+    let capture_path = if capture_wav.is_null() {
+        None
+    } else {
+        std::ffi::CStr::from_ptr(capture_wav as *const std::ffi::c_char)
+            .to_str()
+            .ok()
+            .map(str::to_owned)
+    };
+    guard(std::ptr::null_mut(), || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (rate_tx, rate_rx) = channel();
+        let (renderer_tx, renderer_rx) = channel();
+        let null_output = flags & 1 != 0;
+        let output = {
+            let stop = stop.clone();
+            std::thread::Builder::new()
+                .name("raytraced-audio-out".into())
+                .spawn(move || output_thread(rate_tx, renderer_rx, stop, null_output))
+                .map_err(|e| e.to_string())?
+        };
+        let sample_rate = match rate_rx.recv() {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                let _ = output.join();
+                return Err(format!("audio output: {e}"));
+            }
+            Err(_) => return Err("audio output thread failed".into()),
+        };
+
+        let sim = Config {
+            quality: quality(quality_level),
+            ..Config::default()
+        };
+        let cfg = EngineConfig {
+            sim,
+            tick_hz: tick_hz.clamp(5.0, 60.0),
+            hrir: Hrir::builtin(),
+            mixer_capacity: 128,
+            ..EngineConfig::default()
+        };
+        let (engine, out) = Engine::new(sample_rate, cfg);
+        let (tx, rx) = channel();
+        let load = Arc::new(AtomicU32::new(0));
+        let capture_buf = capture_path
+            .as_ref()
+            .map(|_| Arc::new(Mutex::new(Vec::new())));
+        let renderer = Renderer {
+            out,
+            rx,
+            voices: (0..VOICE_SLOTS).map(|_| VoiceSlot::default()).collect(),
+            pending: Vec::with_capacity(VOICE_SLOTS),
+            sample_rate,
+            l: vec![0.0; BLOCK],
+            r: vec![0.0; BLOCK],
+            capture: capture_buf.clone(),
+            load: load.clone(),
+        };
+        renderer_tx
+            .send(renderer)
+            .map_err(|_| "audio output thread exited")?;
+
+        let game = Game {
+            engine,
+            tx,
+            clips: HashMap::new(),
+            next_clip: 1,
+            next_voice: 1,
+            sample_rate,
+            geometry: Geometry::new(),
+            materials: HashMap::new(),
+            sim,
+        };
+        let capture = match (capture_path, capture_buf) {
+            (Some(path), Some(buf)) => {
+                let stop = stop.clone();
+                let rate = sample_rate as u32;
+                Some(
+                    std::thread::Builder::new()
+                        .name("raytraced-audio-capture".into())
+                        .spawn(move || capture_thread(path, rate, buf, stop))
+                        .map_err(|e| e.to_string())?,
+                )
+            }
+            _ => None,
+        };
+        Ok(Box::into_raw(Box::new(Ctx {
+            game: Mutex::new(game),
+            stop,
+            output: Some(output),
+            capture,
+            load,
+        })))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ra_destroy(ctx: *mut Ctx) {
+    if !ctx.is_null() {
+        guard((), || {
+            drop(Box::from_raw(ctx));
+            Ok(())
+        });
+    }
+}
+
+/// Output sample rate (Hz).
+#[no_mangle]
+pub extern "C" fn ra_sample_rate(ctx: *mut Ctx) -> f32 {
+    with_game(ctx, 0.0, |g| Ok(g.sample_rate))
+}
+
+#[no_mangle]
+pub extern "C" fn ra_set_quality(ctx: *mut Ctx, quality_level: u32) -> u32 {
+    with_game(ctx, 0, |g| {
+        g.sim = Config {
+            quality: quality(quality_level),
+            ..g.sim
+        };
+        g.engine.set_config(g.sim);
+        Ok(1)
+    })
+}
+
+/// Registers a mono clip (`len` samples at `rate` Hz). Returns its handle.
+#[no_mangle]
+pub unsafe extern "C" fn ra_clip_create(
+    ctx: *mut Ctx,
+    samples: *const f32,
+    len: u32,
+    rate: f32,
+) -> u32 {
+    let input = if samples.is_null() {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(samples, len as usize)
+    };
+    with_game(ctx, 0, |g| {
+        let data = resample(input, rate, g.sample_rate);
+        let clip = omg_audio::clip(&data);
+        let power = ClipPower::of(&clip, g.sample_rate);
+        g.tx.send(Cmd::Power(clip.clone(), Box::new(power)))
+            .map_err(|_| "audio thread gone")?;
+        let h = g.next_clip;
+        g.next_clip = g.next_clip.wrapping_add(1).max(1);
+        g.clips.insert(h, clip);
+        Ok(h)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ra_clip_release(ctx: *mut Ctx, clip: u32) {
+    with_game(ctx, (), |g| {
+        g.clips.remove(&clip);
+        Ok(())
+    })
+}
+
+/// Adds a source. `loudness`: acoustic amplitude, 1 = the clip's level at 1 m.
+#[no_mangle]
+pub unsafe extern "C" fn ra_source_add(ctx: *mut Ctx, position: *const f32, loudness: f32) -> u32 {
+    let p = vec3(position);
+    with_game(ctx, u32::MAX, |g| {
+        let id = g.engine.add_source(SourceDesc {
+            position: p,
+            gain: loudness.max(0.0),
+            active: true,
+        });
+        Ok(id.0)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ra_source_set(
+    ctx: *mut Ctx,
+    source: u32,
+    position: *const f32,
+    active: u32,
+) {
+    let p = vec3(position);
+    with_game(ctx, (), |g| {
+        g.engine.set_source(SourceId(source), p, active != 0);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ra_source_loudness(ctx: *mut Ctx, source: u32, loudness: f32) {
+    with_game(ctx, (), |g| {
+        g.engine
+            .set_source_loudness(SourceId(source), loudness.max(0.0));
+        Ok(())
+    })
+}
+
+/// Mixer volume of a source (the game's per-voice volume).
+#[no_mangle]
+pub extern "C" fn ra_source_gain(ctx: *mut Ctx, source: u32, gain: f32) {
+    with_game(ctx, (), |g| {
+        g.tx.send(Cmd::Gain(SourceId(source), gain.max(0.0)))
+            .map_err(|_| "audio thread gone")?;
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ra_source_remove(ctx: *mut Ctx, source: u32) {
+    with_game(ctx, (), |g| {
+        g.engine.remove_source(SourceId(source));
+        Ok(())
+    })
+}
+
+/// Plays `start` once, then loops `looped` (either may be 0). Returns a
+/// voice handle for `ra_stop`.
+#[no_mangle]
+pub extern "C" fn ra_play(
+    ctx: *mut Ctx,
+    source: u32,
+    start: u32,
+    looped: u32,
+    gain: f32,
+    rate: f32,
+) -> u32 {
+    with_game(ctx, 0, |g| {
+        let start = g.clips.get(&start).cloned();
+        let looped = g.clips.get(&looped).cloned();
+        if start.is_none() && looped.is_none() {
+            return Err("ra_play: no such clip".into());
+        }
+        let handle = g.next_voice;
+        g.next_voice = g.next_voice.wrapping_add(1).max(1);
+        let cmd = Cmd::Play {
+            handle,
+            source: SourceId(source),
+            start,
+            looped,
+            gain,
+            rate: rate.clamp(0.25, 4.0),
+        };
+        g.tx.send(cmd).map_err(|_| "audio thread gone")?;
+        Ok(handle)
+    })
+}
+
+/// Stops a voice; what it already emitted still travels its paths.
+#[no_mangle]
+pub extern "C" fn ra_stop(ctx: *mut Ctx, voice: u32) {
+    with_game(ctx, (), |g| {
+        g.tx.send(Cmd::Stop(voice))
+            .map_err(|_| "audio thread gone")?;
+        Ok(())
+    })
+}
+
+/// Listener pose: position, then yaw (turns left from +x), pitch (up) and roll, in radians.
+#[no_mangle]
+pub unsafe extern "C" fn ra_listener(
+    ctx: *mut Ctx,
+    position: *const f32,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+) {
+    let p = vec3(position);
+    with_game(ctx, (), |g| {
+        g.engine.set_listener(p, yaw, pitch, roll);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ra_master(ctx: *mut Ctx, gain: f32) {
+    with_game(ctx, (), |g| {
+        g.tx.send(Cmd::Master(gain.max(0.0)))
+            .map_err(|_| "audio thread gone")?;
+        Ok(())
+    })
+}
+
+/// Starts a new geometry; `ra_geometry_commit` hands it to the simulation.
+#[no_mangle]
+pub extern "C" fn ra_geometry_begin(ctx: *mut Ctx) {
+    with_game(ctx, (), |g| {
+        g.geometry = Geometry::new();
+        g.materials.clear();
+        Ok(())
+    })
+}
+
+fn material(g: &mut Game, index: u32) -> MaterialId {
+    if let Some(&m) = g.materials.get(&index) {
+        return m;
+    }
+    let m = g.geometry.material(preset(index));
+    g.materials.insert(index, m);
+    m
+}
+
+/// Triangles: `vertices` holds `vertex_count` xyz triples, `indices` `index_count` vertex indices.
+#[no_mangle]
+pub unsafe extern "C" fn ra_geometry_add_mesh(
+    ctx: *mut Ctx,
+    vertices: *const f32,
+    vertex_count: u32,
+    indices: *const u32,
+    index_count: u32,
+    material_preset: u32,
+) {
+    let v = std::slice::from_raw_parts(vertices as *const [f32; 3], vertex_count as usize);
+    let i = std::slice::from_raw_parts(indices, index_count as usize);
+    with_game(ctx, (), |g| {
+        let m = material(g, material_preset);
+        g.geometry.add_mesh(v, i, m);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ra_geometry_add_box(
+    ctx: *mut Ctx,
+    min: *const f32,
+    max: *const f32,
+    material_preset: u32,
+) {
+    let (lo, hi) = (vec3(min), vec3(max));
+    with_game(ctx, (), |g| {
+        let m = material(g, material_preset);
+        g.geometry.add_box(lo, hi, m);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ra_geometry_commit(ctx: *mut Ctx) {
+    with_game(ctx, (), |g| {
+        let geometry = std::mem::replace(&mut g.geometry, Geometry::new());
+        g.materials.clear();
+        g.engine.set_geometry(geometry);
+        Ok(())
+    })
+}
+
+/// out[0] sim tick (ms), out[1] ticks so far, out[2] output render load
+/// (render time / real time), out[3] voices rendering.
+#[no_mangle]
+pub unsafe extern "C" fn ra_stats(ctx: *mut Ctx, out: *mut f32) {
+    let load = ctx.as_ref().map_or(0, |c| c.load.load(Ordering::Relaxed));
+    with_game(ctx, (), |g| {
+        let (tick_ms, ticks) = g.engine.sim_stats();
+        *out = tick_ms;
+        *out.add(1) = ticks as f32;
+        *out.add(2) = load as f32 / 1000.0;
+        *out.add(3) = 0.0;
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resample_keeps_duration() {
+        let x: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.01).sin()).collect();
+        let y = resample(&x, 44_100.0, 48_000.0);
+        assert!((y.len() as i64 - 48_000).abs() <= 1);
+    }
+
+    /// A source in a box room renders a non-silent binaural signal into the void.
+    #[test]
+    fn renders_a_source_in_a_room() {
+        unsafe {
+            let path = std::env::temp_dir().join("raytraced_audio_test.wav");
+            let cpath = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+            let ctx = ra_create(1, 20.0, 1, cpath.as_ptr() as *const u8);
+            assert!(!ctx.is_null());
+            ra_geometry_begin(ctx);
+            for (lo, hi) in [
+                ([-5.0, -5.0, -0.2], [5.0, 5.0, 0.0]),
+                ([-5.0, -5.0, 3.0], [5.0, 5.0, 3.2]),
+                ([-5.2, -5.0, 0.0], [-5.0, 5.0, 3.0]),
+                ([5.0, -5.0, 0.0], [5.2, 5.0, 3.0]),
+                ([-5.0, -5.2, 0.0], [5.0, -5.0, 3.0]),
+                ([-5.0, 5.0, 0.0], [5.0, 5.2, 3.0]),
+            ] {
+                ra_geometry_add_box(ctx, lo.as_ptr(), hi.as_ptr(), 0);
+            }
+            ra_geometry_commit(ctx);
+            ra_listener(ctx, [0.0f32, 0.0, 1.7].as_ptr(), 0.0, 0.0, 0.0);
+            let tone: Vec<f32> = (0..24_000).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+            let clip = ra_clip_create(ctx, tone.as_ptr(), tone.len() as u32, 48_000.0);
+            assert_ne!(clip, 0);
+            let src = ra_source_add(ctx, [3.0f32, 2.0, 1.5].as_ptr(), 1.0);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_ne!(ra_play(ctx, src, 0, clip, 1.0, 1.0), 0);
+            std::thread::sleep(Duration::from_millis(1500));
+            let mut stats = [0f32; 4];
+            ra_stats(ctx, stats.as_mut_ptr());
+            assert!(stats[1] > 0.0, "the simulation ticked");
+            ra_destroy(ctx);
+            let wav = std::fs::read(&path).unwrap();
+            let samples: Vec<f32> = wav[44..]
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect();
+            let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+            assert!(peak > 1e-3, "peak {peak}");
+            // facing +x, +y is to the left: the left ear gets more
+            let (l, r) = samples
+                .chunks_exact(2)
+                .fold((0f32, 0f32), |(l, r), c| (l + c[0] * c[0], r + c[1] * c[1]));
+            assert!(l > 1.5 * r, "left {l} right {r}");
+        }
+    }
+}

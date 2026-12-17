@@ -2,27 +2,26 @@
 <PluginData xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="GitHubPlugin">
 
     <!-- The ID of your plugin, never change this -->
-    <Id>A061FC6C-713E-42CD-B413-151AC8A5074C</Id>
+    <Id>83CF9B36-38B2-467F-92AB-527F74AB61D3</Id>
 
     <!-- GitHub repository ID -->
-    <RepoId>todo-github-user/project-name</RepoId>
+    <RepoId>viktor-ferenczi/se-raytraced-audio</RepoId>
 
     <!-- The name of your plugin that will appear in the plugin list -->
-    <FriendlyName>TODO ClientPluginTemplate</FriendlyName>
+    <FriendlyName>Raytraced Audio</FriendlyName>
 
     <!-- The author name that you want to appear in the plugin list -->
-    <Author>TODO Author Name</Author>
+    <Author>Viktor Ferenczi</Author>
 
     <!-- Optional tooltip for the plugin in the plugin list -->
-    <Tooltip>TODO Short description</Tooltip>
+    <Tooltip>Path-traced binaural sound propagation: walls, doors and rooms shape what you hear</Tooltip>
 
     <!-- Optional plugin description. If omitted, this will be the same as the Tooltip. 1000 characters max. -->
-    <Description>TODO Long description, multiple lines.
+    <Description>Renders the game's 3D sounds with omg-audio, a real-time path-traced sound engine: rays from the listener find how sound gets from each source to your ears, through doorways, around corners and muffled through walls, with the reverb of the room you are in. Output is binaural, so use headphones.
 
-        This text is shown on the plugin details panel in a scrollable text box.
+        The game's sound mode is honored: realistic mode keeps its vacuum and contact rules, only sound carried by air is traced.
 
-        You can use links here, players can click on them. For example, add a Discord invite.
-    </Description>
+        Linux only for now.</Description>
 
     <!-- Only source code in the Directory entries listed in SourceDirectories is compiled. Exclude any test projects or similar. -->
     <SourceDirectories>
@@ -41,13 +40,9 @@
     </DependencyIds> 
     -->
 
-    <!-- Optional tag that restricts the plugin to specific runtimes (case insensitive: CLR for .NET Framework, Mono for Proton, CoreCLR for .NET 10). List multiple, comma separated. If omitted, the plugin loads on all runtimes.
-    <Runtimes>CLR,CoreCLR</Runtimes>
-    -->
+    <Runtimes>CoreCLR</Runtimes>
 
-    <!-- Optional tag that restricts the plugin to specific platforms (case insensitive: Windows, Linux, Proton). List multiple, comma separated. If omitted, the plugin loads on all platforms.
-    <Platforms>Windows,Linux</Platforms>
-    -->
+    <Platforms>Linux</Platforms>
 
     <!-- Optional tag that specifies whether the plugin is hidden. Hidden plugins only appear when they are enabled or searched for in the search box.
     <Hidden>true</Hidden>
@@ -65,6 +60,9 @@
     </AlternateVersions> 
     -->
     
+    <!-- The native engine. A DevFolder registration loads it straight from the checkout once the release build of native/raytraced-audio exists. -->
+    <Asset Name="AssetFolder" Path="native/raytraced-audio/target/release"/>
+
     <!-- Assets
     <Asset Name="AssetFolder" Path="Fixtures/folder"/>
     <Asset Name="RemoteArchive" Url="https://example.com/archive.zip" Sha256="..." Extract="true"/>

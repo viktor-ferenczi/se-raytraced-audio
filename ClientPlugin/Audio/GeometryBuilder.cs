@@ -1,0 +1,344 @@
+using System;
+using System.Collections.Generic;
+using Sandbox.Definitions;
+using Sandbox.Engine.Physics;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.GameSystems;
+using Sandbox.ModAPI.Ingame;
+using VRage.Game.Entity;
+using VRageMath;
+
+namespace ClientPlugin.Audio;
+
+/// <summary>
+/// Builds the acoustic geometry around the listener: grid blocks merged
+/// into boxes per material, plus a terrain heightfield under the listener
+/// in natural gravity. Rebuilds only when something it is made of changed.
+/// </summary>
+internal sealed class GeometryBuilder
+{
+    private const int MaxBoxes = 6000;
+    private const int TerrainSteps = 12;
+
+    private static readonly int[] BoxTriangles =
+    {
+        0,
+        2,
+        1,
+        0,
+        3,
+        2, // -z
+        4,
+        5,
+        6,
+        4,
+        6,
+        7, // +z
+        0,
+        1,
+        5,
+        0,
+        5,
+        4, // -y
+        3,
+        7,
+        6,
+        3,
+        6,
+        2, // +y
+        0,
+        4,
+        7,
+        0,
+        7,
+        3, // -x
+        1,
+        2,
+        6,
+        1,
+        6,
+        5, // +x
+    };
+
+    private readonly List<MyEntity> entities = new();
+    private readonly Dictionary<Vector3I, AcousticMaterial> cells = new();
+    private readonly HashSet<Vector3I> used = new();
+    private readonly Dictionary<
+        AcousticMaterial,
+        (List<float> vertices, List<uint> indices)
+    > meshes = new();
+    private long lastSignature;
+    private int frameVersion = -1;
+
+    public int Boxes { get; private set; }
+    public int TerrainTriangles { get; private set; }
+
+    /// <summary>Rebuilds and commits the geometry if it changed; returns true if it did.</summary>
+    public bool Update(IntPtr ctx, AcousticFrame frame, Vector3D listener, float radius)
+    {
+        var sphere = new BoundingSphereD(listener, radius);
+        entities.Clear();
+        MyGamePruningStructure.GetAllTopMostEntitiesInSphere(ref sphere, entities);
+
+        var signature = Signature(frame, listener, radius);
+        if (signature == lastSignature && frame.Version == frameVersion)
+            return false;
+        lastSignature = signature;
+        frameVersion = frame.Version;
+
+        foreach (var m in meshes.Values)
+        {
+            m.vertices.Clear();
+            m.indices.Clear();
+        }
+        Boxes = 0;
+        foreach (var e in entities)
+        {
+            if (e is MyCubeGrid grid && Include(grid))
+                AddGrid(grid, frame, sphere);
+        }
+        AddTerrain(frame, listener, radius);
+
+        Native.ra_geometry_begin(ctx);
+        foreach (var kv in meshes)
+        {
+            var (vertices, indices) = kv.Value;
+            if (indices.Count == 0)
+                continue;
+            Native.ra_geometry_add_mesh(
+                ctx,
+                vertices.ToArray(),
+                (uint)(vertices.Count / 3),
+                indices.ToArray(),
+                (uint)indices.Count,
+                (uint)kv.Key
+            );
+        }
+        Native.ra_geometry_commit(ctx);
+        return true;
+    }
+
+    private static bool Include(MyCubeGrid grid) =>
+        grid.Physics != null && grid.Projector == null && !grid.Closed;
+
+    /// <summary>What the geometry is made of: grids, their blocks and doors, where they sit in the frame, and the listener's coarse position.</summary>
+    private long Signature(AcousticFrame frame, Vector3D listener, float radius)
+    {
+        unchecked
+        {
+            long h = 17;
+            foreach (var e in entities)
+            {
+                if (e is not MyCubeGrid grid || !Include(grid))
+                    continue;
+                h = h * 31 + grid.EntityId;
+                h = h * 31 + grid.BlocksCount;
+                h = h * 31 + ClosedDoors(grid);
+                var p = frame.Point(grid.PositionComp.WorldMatrixRef.Translation);
+                var f = frame.Direction(grid.PositionComp.WorldMatrixRef.Forward);
+                h =
+                    h * 31 + (long)Math.Round(p.X * 4) * 73856093
+                    ^ (long)Math.Round(p.Y * 4) * 19349663
+                    ^ (long)Math.Round(p.Z * 4) * 83492791;
+                h =
+                    h * 31
+                    + (long)Math.Round(f.X * 50) * 31
+                    + (long)Math.Round(f.Y * 50) * 37
+                    + (long)Math.Round(f.Z * 50);
+            }
+            var cell = frame.Point(listener) / (radius / 4);
+            h =
+                h * 31 + (long)Math.Round(cell.X) * 73856093
+                ^ (long)Math.Round(cell.Y) * 19349663
+                ^ (long)Math.Round(cell.Z) * 83492791;
+            return h;
+        }
+    }
+
+    private static int ClosedDoors(MyCubeGrid grid)
+    {
+        var n = 0;
+        foreach (var block in grid.GetFatBlocks())
+        {
+            if (block is IMyDoor door && door.Status == DoorStatus.Closed)
+                n++;
+        }
+        return n;
+    }
+
+    private static AcousticMaterial? Classify(MySlimBlock block)
+    {
+        var def = block.BlockDefinition;
+        if (block.FatBlock is IMyDoor door)
+        {
+            if (door.Status != DoorStatus.Closed)
+                return null;
+            return def.Size.AbsMax() > 2 || block.FatBlock is MyAirtightDoorGeneric
+                ? AcousticMaterial.HeavyDoor
+                : AcousticMaterial.Door;
+        }
+        if (def.Id.SubtypeName.IndexOf("Window", StringComparison.OrdinalIgnoreCase) >= 0)
+            return AcousticMaterial.Glass;
+        if (def.CubeDefinition != null || def.IsAirTight == true)
+            return AcousticMaterial.Metal;
+        return null;
+    }
+
+    private void AddGrid(MyCubeGrid grid, AcousticFrame frame, BoundingSphereD sphere)
+    {
+        cells.Clear();
+        used.Clear();
+        var size = grid.GridSize;
+        var localCenter = Vector3D.Transform(
+            sphere.Center,
+            grid.PositionComp.WorldMatrixNormalizedInv
+        );
+        var cellRadius = sphere.Radius / size + 1;
+
+        foreach (var block in grid.GetBlocks())
+        {
+            var center = (block.Min + block.Max) * 0.5 * size;
+            if (Vector3D.Distance(center, localCenter) > cellRadius * size)
+                continue;
+            var material = Classify(block);
+            if (material == null)
+                continue;
+            for (var x = block.Min.X; x <= block.Max.X; x++)
+            for (var y = block.Min.Y; y <= block.Max.Y; y++)
+            for (var z = block.Min.Z; z <= block.Max.Z; z++)
+                cells[new Vector3I(x, y, z)] = material.Value;
+        }
+
+        var toWorld = grid.PositionComp.WorldMatrixRef;
+        foreach (var kv in cells)
+        {
+            if (Boxes >= MaxBoxes)
+                return;
+            if (used.Contains(kv.Key))
+                continue;
+            var (min, max) = Grow(kv.Key, kv.Value);
+            AddBox(frame, toWorld, (min - 0.5f) * size, (max + 0.5f) * size, kv.Value);
+        }
+    }
+
+    /// <summary>Greedy merge: the largest box of one material from a seed cell, along x, then y, then z.</summary>
+    private (Vector3 min, Vector3 max) Grow(Vector3I seed, AcousticMaterial material)
+    {
+        bool Free(Vector3I c) =>
+            !used.Contains(c) && cells.TryGetValue(c, out var m) && m == material;
+
+        var max = seed;
+        while (Free(new Vector3I(max.X + 1, seed.Y, seed.Z)))
+            max.X++;
+        while (Row(max.Y + 1, seed.Z))
+            max.Y++;
+        while (Slab(max.Z + 1))
+            max.Z++;
+
+        for (var x = seed.X; x <= max.X; x++)
+        for (var y = seed.Y; y <= max.Y; y++)
+        for (var z = seed.Z; z <= max.Z; z++)
+            used.Add(new Vector3I(x, y, z));
+        return (seed, max);
+
+        bool Row(int y, int z)
+        {
+            for (var x = seed.X; x <= max.X; x++)
+                if (!Free(new Vector3I(x, y, z)))
+                    return false;
+            return true;
+        }
+
+        bool Slab(int z)
+        {
+            for (var y = seed.Y; y <= max.Y; y++)
+                if (!Row(y, z))
+                    return false;
+            return true;
+        }
+    }
+
+    private (List<float> vertices, List<uint> indices) Mesh(AcousticMaterial material)
+    {
+        if (!meshes.TryGetValue(material, out var mesh))
+            meshes[material] = mesh = (new List<float>(), new List<uint>());
+        return mesh;
+    }
+
+    private void AddBox(
+        AcousticFrame frame,
+        MatrixD toWorld,
+        Vector3 min,
+        Vector3 max,
+        AcousticMaterial material
+    )
+    {
+        var (vertices, indices) = Mesh(material);
+        var first = (uint)(vertices.Count / 3);
+        var v = new float[3];
+        // Corners 0-3 go around the min z face, 4-7 around the max z face (outward triangles)
+        var xs = new[] { min.X, max.X, max.X, min.X };
+        var ys = new[] { min.Y, min.Y, max.Y, max.Y };
+        for (var i = 0; i < 8; i++)
+        {
+            var corner = new Vector3(xs[i & 3], ys[i & 3], i < 4 ? min.Z : max.Z);
+            AcousticFrame.ToEngine(frame.Point(Vector3D.Transform(corner, toWorld)), v);
+            vertices.AddRange(v);
+        }
+        foreach (var t in BoxTriangles)
+            indices.Add(first + (uint)t);
+        Boxes++;
+    }
+
+    /// <summary>A heightfield of the voxel surface under the listener, found by rays along gravity.</summary>
+    private void AddTerrain(AcousticFrame frame, Vector3D listener, float radius)
+    {
+        TerrainTriangles = 0;
+        var gravity = MyGravityProviderSystem.CalculateNaturalGravityInPoint(listener);
+        if (gravity.LengthSquared() < 0.01f)
+            return;
+        var up = -Vector3D.Normalize(gravity);
+        var right = Vector3D.CalculatePerpendicularVector(up);
+        var forward = Vector3D.Cross(up, right);
+        var step = 2 * radius / TerrainSteps;
+        var n = TerrainSteps + 1;
+        var hits = new Vector3D?[n * n];
+        for (var i = 0; i < n; i++)
+        for (var j = 0; j < n; j++)
+        {
+            var p = listener + right * (i * step - radius) + forward * (j * step - radius);
+            var hit = MyPhysics.CastRay(
+                p + up * radius,
+                p - up * (2 * radius),
+                MyPhysics.CollisionLayers.VoxelCollisionLayer
+            );
+            hits[i * n + j] = hit?.Position;
+        }
+
+        var (vertices, indices) = Mesh(AcousticMaterial.Rock);
+        var index = new int[n * n];
+        var v = new float[3];
+        for (var k = 0; k < hits.Length; k++)
+        {
+            index[k] = -1;
+            if (hits[k] is not { } h)
+                continue;
+            index[k] = vertices.Count / 3;
+            AcousticFrame.ToEngine(frame.Point(h), v);
+            vertices.AddRange(v);
+        }
+        for (var i = 0; i < TerrainSteps; i++)
+        for (var j = 0; j < TerrainSteps; j++)
+        {
+            int a = index[i * n + j],
+                b = index[(i + 1) * n + j],
+                c = index[(i + 1) * n + j + 1],
+                d = index[i * n + j + 1];
+            if (a < 0 || b < 0 || c < 0 || d < 0)
+                continue;
+            indices.AddRange(new[] { (uint)a, (uint)b, (uint)c, (uint)a, (uint)c, (uint)d });
+            TerrainTriangles += 2;
+        }
+    }
+}

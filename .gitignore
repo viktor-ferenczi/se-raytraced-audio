@@ -366,3 +366,6 @@ MigrationBackup/
 
 # Plugin specific
 *.il
+
+# Rust build output of the native engine
+native/raytraced-audio/target/
