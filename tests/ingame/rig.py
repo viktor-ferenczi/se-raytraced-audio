@@ -8,6 +8,7 @@ Options (environment):
     RIG_WORLD=RemoteAPITestSpace   world from ~/.config/SpaceEngineers/Saves/1234567892
     RIG_REALISTIC=1                switch the copy to realistic sound
     RIG_EXPECT_NO_VOICES=1         pass only if no voice was taken over (realistic in vacuum)
+    RIG_TELEPORT=x,y,z             move the character there once the world is loaded
 
 Run from the workspace root (~/ws/se):
 
@@ -40,6 +41,7 @@ WORLDS = Path.home() / ".config/SpaceEngineers/Saves/1234567892"
 REALISTIC = os.environ.get("RIG_REALISTIC") == "1"
 EXPECT_NO_VOICES = os.environ.get("RIG_EXPECT_NO_VOICES") == "1"
 SOUND_SECONDS = float(os.environ.get("RIG_SOUND_SECONDS", "20"))
+TELEPORT = os.environ.get("RIG_TELEPORT")
 
 
 def slot_env() -> dict:
@@ -68,7 +70,6 @@ def stage_world(client_id: int) -> Path:
     world = DATA / "Saves" / str(client_id) / WORLD_NAME
     shutil.rmtree(world, ignore_errors=True)
     shutil.copytree(WORLDS / WORLD_NAME, world)
-    (world / "SANDBOX_0_0_0_.sbsB5").unlink(missing_ok=True)  # load the edited XML
     for name in ("Sandbox_config.sbc", "Sandbox.sbc"):
         f = world / name
         text = f.read_text()
@@ -152,7 +153,8 @@ def main() -> int:
         api.load(str(world))
         api.wait_for_state(ready=True, max_wait=300)
         time.sleep(5)
-
+        if TELEPORT:
+            print("teleport:", api.character_teleport(*map(float, TELEPORT.split(","))))
         time.sleep(SOUND_SECONDS)
     finally:
         try:

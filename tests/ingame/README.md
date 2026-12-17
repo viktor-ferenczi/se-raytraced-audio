@@ -11,6 +11,20 @@ It follows `testing/parallel-test-work/README.md` of the workspace: a slot of it
 own (`slot.sh claim raytraced-audio`), the RAM guard (`run-test.sh se1 6`), and
 its own Pulsar and appdata folders.
 
+## Sound mode matrix
+
+Run from the workspace root, one case at a time:
+
+| Case | Environment | Expected |
+|------|-------------|----------|
+| Earth, arcade | (defaults) | voices taken over, stereo capture |
+| Earth, realistic | `RIG_REALISTIC=1` | voices taken over (atmosphere) |
+| Space, arcade | `RIG_WORLD=RemoteAPITestSpace RIG_TELEPORT=76,53,108` | voices taken over |
+| Space, realistic | the Space line plus `RIG_REALISTIC=1 RIG_EXPECT_NO_VOICES=1` | no voice taken over, the game keeps vacuum sound |
+
+The Space world spawns the character about 130 m from the nearest grid, so the
+teleport puts it 15 m from the "Visitor" ship.
+
 ## One-time setup
 
 1. `cargo build --release` in `native/raytraced-audio`.
