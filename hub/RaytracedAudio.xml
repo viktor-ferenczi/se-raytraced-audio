@@ -17,11 +17,13 @@
     <Tooltip>Path-traced binaural sound propagation: walls, doors and rooms shape what you hear</Tooltip>
 
     <!-- Optional plugin description. If omitted, this will be the same as the Tooltip. 1000 characters max. -->
-    <Description>Renders the game's 3D sounds with omg-audio, a real-time path-traced sound engine: rays from the listener find how sound gets from each source to your ears, through doorways, around corners and muffled through walls, with the reverb of the room you are in. Output is binaural, so use headphones.
+    <Description>
+        Renders the game's 3D sounds with omg-audio, a real-time path-traced sound engine: rays from the listener find how sound gets from each source to your ears, through doorways, around corners and muffled through walls, with the reverb of the room you are in. Output is binaural, so use headphones.
 
         The game's sound mode is honored: realistic mode keeps its vacuum and contact rules, only sound carried by air is traced.
 
-        Linux only for now.</Description>
+        Linux only for now.
+    </Description>
 
     <!-- Only source code in the Directory entries listed in SourceDirectories is compiled. Exclude any test projects or similar. -->
     <SourceDirectories>
@@ -38,6 +40,6 @@
     <!-- The native engine, from a release made by .github/workflows/native-release.yml.
          Copy these lines from the release notes; Pulsar checks the Sha256 and puts the
          file into the plugin's Bin folder. -->
-    <Asset Name="Native" Url="https://github.com/viktor-ferenczi/se-raytraced-audio/releases/download/native-0.1.0-test.1/libraytraced_audio.so" Sha256="ac359ba5f04cd43909974c7dd77707a2f4ecade6eb2e689f19c8c957b9d93b75" Placement="Bin" Platforms="Linux"/>
+    <Asset Name="Native" Url="https://github.com/viktor-ferenczi/se-raytraced-audio/releases/download/native-0.1.0/libraytraced_audio.so" Sha256="5cbc264b771155e34d9207c291855b0c0b6b2cf254d561d40b77ac7ac8fcf513" Placement="Bin" Platforms="Linux"/>
 
 </PluginData>
