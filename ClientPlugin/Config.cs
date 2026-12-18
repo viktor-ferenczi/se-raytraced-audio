@@ -20,7 +20,7 @@ public class Config : INotifyPropertyChanged
     #region Options
 
     private bool enabled = true;
-    private TraceQuality quality = TraceQuality.High;
+    private TraceQuality quality = TraceQuality.Medium;
     private int tickRate = 20;
     private int geometryRadius = 60;
     private float loudness = 0.25f;
