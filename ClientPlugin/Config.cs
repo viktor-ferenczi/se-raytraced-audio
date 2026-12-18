@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using ClientPlugin.Audio;
 using ClientPlugin.Settings;
 using ClientPlugin.Settings.Elements;
 
@@ -24,6 +25,15 @@ public class Config : INotifyPropertyChanged
     private int geometryRadius = 60;
     private float loudness = 0.25f;
     private bool showStats;
+    private int thrusterVolume = 100;
+    private int weaponVolume = 100;
+    private int toolVolume = 100;
+    private int blockVolume = 100;
+    private int soundBlockVolume = 100;
+    private int characterVolume = 100;
+    private int yourFootstepVolume = 100;
+    private int impactVolume = 100;
+    private int interfaceVolume = 100;
 
     #endregion
 
@@ -95,6 +105,156 @@ public class Config : INotifyPropertyChanged
         get => showStats;
         set => SetField(ref showStats, value);
     }
+
+    [Separator("Volume of each kind of sound")]
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Thrusters",
+        description: "Thrusters and a ship's own sounds: engine, wind, jump drive",
+        unit: "%"
+    )]
+    public int ThrusterVolume
+    {
+        get => thrusterVolume;
+        set => SetField(ref thrusterVolume, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Weapons",
+        description: "Guns, turrets, missile launchers, hand weapons, missiles and shots in flight",
+        unit: "%"
+    )]
+    public int WeaponVolume
+    {
+        get => weaponVolume;
+        set => SetField(ref weaponVolume, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Tools",
+        description: "Drills, grinders and welders, held or on ships",
+        unit: "%"
+    )]
+    public int ToolVolume
+    {
+        get => toolVolume;
+        set => SetField(ref toolVolume, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Blocks",
+        description: "Machinery, doors, rotors, pistons, timers and every other block",
+        unit: "%"
+    )]
+    public int BlockVolume
+    {
+        get => blockVolume;
+        set => SetField(ref blockVolume, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Sound blocks",
+        description: "Sound blocks and jukeboxes",
+        unit: "%"
+    )]
+    public int SoundBlockVolume
+    {
+        get => soundBlockVolume;
+        set => SetField(ref soundBlockVolume, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Characters",
+        description: "Footsteps, jetpacks, suits and voices of other characters, and your own jetpack and suit in third person",
+        unit: "%"
+    )]
+    public int CharacterVolume
+    {
+        get => characterVolume;
+        set => SetField(ref characterVolume, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Your footsteps",
+        description: "Your own footsteps and magnetic boots",
+        unit: "%"
+    )]
+    public int YourFootstepVolume
+    {
+        get => yourFootstepVolume;
+        set => SetField(ref yourFootstepVolume, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Impacts",
+        description: "Collisions, explosions, meteors and every other sound not covered above",
+        unit: "%"
+    )]
+    public int ImpactVolume
+    {
+        get => impactVolume;
+        set => SetField(ref impactVolume, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Interface",
+        description: "Clicks, screens and dialogs (terminal, inventory, ATM), HUD beeps and voice warnings, which the game plays itself",
+        unit: "%"
+    )]
+    public int InterfaceVolume
+    {
+        get => interfaceVolume;
+        set => SetField(ref interfaceVolume, value);
+    }
+
+    /// <summary>The volume slider of a group as a gain, 0 to 1.</summary>
+    public float Volume(SoundGroup group) =>
+        group switch
+        {
+            SoundGroup.Thrusters => thrusterVolume,
+            SoundGroup.Weapons => weaponVolume,
+            SoundGroup.Tools => toolVolume,
+            SoundGroup.Blocks => blockVolume,
+            SoundGroup.SoundBlocks => soundBlockVolume,
+            SoundGroup.Characters => characterVolume,
+            SoundGroup.YourFootsteps => yourFootstepVolume,
+            _ => impactVolume,
+        } / 100f;
 
     #endregion
 

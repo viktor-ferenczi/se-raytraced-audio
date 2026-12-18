@@ -109,6 +109,8 @@ internal class SliderAttribute : Attribute, IElement
             intValue: Type == SliderType.Integer
         )
         {
+            // The property's name, so UI automation (the Remote plugin's tests) can find it
+            Name = name,
             MinimumStepOverride = Step,
         };
 
