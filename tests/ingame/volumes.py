@@ -23,7 +23,9 @@ and the rifle at 2 %. The rifle is still above the band at 1 %, the lowest
 step, so its halving may measure anywhere from 3 to 6 dB.
 
 Options (environment):
-    RIG_TOLERANCE=1.5   dB
+    RIG_TOLERANCE=1.5   dB (2.5 with footsteps)
+    RIG_SCENE=footsteps walk on Earth instead: Your footsteps against
+                        Characters, and the Interface slider's multiplier
 
 Run from the workspace root (~/ws/se):
 
@@ -34,22 +36,31 @@ Expects the instance prepared as described in tests/ingame/README.md.
 """
 
 import math
+import re
 import os
 import signal
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
-# Open space, 130 m from the nearest grid: only the character's own sources
-os.environ.setdefault("RIG_WORLD", "RemoteAPITestSpace")
+# held: in open space, 130 m from the nearest grid, only the character's own
+# sources. footsteps: walking on Earth.
+SCENE = os.environ.get("RIG_SCENE", "held")
+os.environ.setdefault(
+    "RIG_WORLD",
+    "RemoteAPITestSpace" if SCENE == "held" else "RemoteAPITestEarthPlanet",
+)
 sys.path.insert(0, str(Path(__file__).parent))
 from rig import CLIENT, DATA, WORKSPACE, slot_env, stage_world  # noqa: E402
 from se_remote import RemoteAPI  # noqa: E402
 from tools import Track, first_person, look_up, write_config  # noqa: E402
 
-TOLERANCE = float(os.environ.get("RIG_TOLERANCE", "1.5"))
+# The median step moves up to 2 dB between settings as the walk's speed and
+# footing vary
+TOLERANCE = float(os.environ.get("RIG_TOLERANCE", "1.5" if SCENE == "held" else "2.5"))
 CAPTURE = DATA / "capture.wav"
 SLIDERS = {
     "Thrusters": "ThrusterVolume",
@@ -58,7 +69,9 @@ SLIDERS = {
     "Blocks": "BlockVolume",
     "Sound blocks": "SoundBlockVolume",
     "Characters": "CharacterVolume",
+    "Your footsteps": "YourFootstepVolume",
     "Impacts": "ImpactVolume",
+    "Interface": "InterfaceVolume",
 }
 # The jetpack plays throughout; these are held and switched on in turn
 HELD = {"Tools": "AngleGrinderItem", "Weapons": "RapidFireAutomaticRifleItem"}
@@ -75,6 +88,19 @@ SETTINGS = (
     + [(f"{s} 0 %", {**BASES, s: 0}) for s in ("Tools", "Weapons")]
     + [("base again", BASES)]
 )
+if SCENE == "footsteps":
+    # Other characters' slider must leave your own steps alone. Interface
+    # sounds (the settings screen's clicks) are the game's: the plugin logs
+    # the multiplier it gives them.
+    SOURCES = ["Your footsteps"]
+    BASES = {"Your footsteps": 50, "Characters": 50, "Interface": 25}
+    SETTINGS = [
+        ("base", BASES),
+        ("Your footsteps halved", {**BASES, "Your footsteps": 25}),
+        ("Characters 0 %", {**BASES, "Characters": 0}),
+        ("Your footsteps 0 %", {**BASES, "Your footsteps": 0}),
+        ("base again", BASES),
+    ]
 SETTLE = 2.0
 MEASURE = 4.0
 # The jetpack's own wobble limits how far down a muted source can be measured
@@ -87,6 +113,10 @@ def mean_power(track: Track, samples, t0: float, t1: float) -> float:
     if a < 0 or b > len(left) or b <= a:
         raise RuntimeError(f"capture does not cover {t0:.1f}..{t1:.1f}")
     return sum(x * x + y * y for x, y in zip(left[a:b], right[a:b])) / (b - a)
+
+
+def log_time(line: str) -> float:
+    return datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S.%f").timestamp()
 
 
 def db(power: float) -> float:
@@ -181,6 +211,27 @@ def scene(api: RemoteAPI, windows: dict):
         print(f"{label}: measured", flush=True)
 
 
+def walk_scene(api: RemoteAPI, windows: dict):
+    """Walk 4 m back and forth for each setting."""
+    if api.get_view().get("controlledEntityId") != api.get_view().get(
+        "localCharacterId"
+    ):
+        api.key("F")  # out of the cockpit the world starts in
+        time.sleep(2)
+    first_person(api, True)
+    c = api.get_character()
+    p, f = c["position"], c["forward"]
+    ends = [[p[i] + s * 2 * f[i] for i in range(3)] for s in (1, -1)]
+    for label, values in SETTINGS:
+        set_sliders(api, values)
+        api.character_move_to(*ends[1], speed="walk", timeout=20, reach=0.5)
+        t0 = time.time()
+        for end in ends * 3:
+            api.character_move_to(*end, speed="walk", timeout=20, reach=0.5)
+        windows[label, "Your footsteps"] = (t0, time.time())
+        print(f"{label}: measured", flush=True)
+
+
 def check(failures: list, label: str, source: str, change: float, ratio: float):
     """A level change against the slider's ratio (0: the source must be gone)."""
     if ratio == 0:
@@ -196,11 +247,39 @@ def check(failures: list, label: str, source: str, change: float, ratio: float):
         )
 
 
-def table(power: dict, failures: list):
+def capture_levels(power: dict) -> dict:
+    """The jetpack's level, and the others' over it."""
+    return {
+        (label, source): db(
+            p if source == "Characters" else p - power[label, "Characters"]
+        )
+        for (label, source), p in power.items()
+    }
+
+
+def step_levels(windows: dict, lines: list[str]) -> dict:
+    """
+    The median peak of your footsteps in each window, as each voice's meter
+    gave it: ahead of the engine's ear, which follows a scene of footsteps
+    alone too much for a level of the capture to hold still.
+    """
+    steps = []
+    for l in lines:
+        m = re.search(r"voice \w*Steps\w*: .* peak (-?[\d.]+) dBFS", l)
+        if m:
+            steps.append((log_time(l), float(m.group(1))))
+    out = {}
+    for key, (t0, t1) in windows.items():
+        # Logged 90 frames (1.5 s) after the step started
+        peaks = sorted(p for t, p in steps if t0 + 1.5 <= t <= t1 + 1.5)
+        out[key] = peaks[len(peaks) // 2] if peaks else -180.0
+        print(f"{key[0]}: {len(peaks)} steps", flush=True)
+    return out
+
+
+def table(levels: dict, failures: list):
     def level(label: str, source: str) -> float:
-        if source == "Characters":
-            return db(power[label, source])
-        return db(power[label, source] - power[label, "Characters"])
+        return levels[label, source]
 
     first, base_values = SETTINGS[0]
     base = {s: level(first, s) for s in SOURCES}
@@ -223,7 +302,8 @@ def main() -> int:
     world = stage_world(slot["client_id"])
     write_config()
     # The rifle's shots drive the output stage into its limiter even at 1 %:
-    # the lowest loudness (-14 dB on every source) keeps all three below it
+    # the lowest loudness (-14 dB on every source) keeps the held sources
+    # below it
     cfg = DATA / "Storage" / "RaytracedAudio.cfg"
     cfg.write_text(
         cfg.read_text().replace("</Config>", "<Loudness>0.05</Loudness></Config>")
@@ -235,6 +315,7 @@ def main() -> int:
         RAYTRACED_AUDIO_NULL_OUTPUT="1",
         RAYTRACED_AUDIO_CAPTURE=str(CAPTURE),
         RAYTRACED_AUDIO_LOG_STATS="1",
+        RAYTRACED_AUDIO_LOG_CUE="Hud,Steps",
     )
     cmd = [
         str(WORKSPACE / "testing/parallel-test-work/run-test.sh"),
@@ -282,7 +363,7 @@ def main() -> int:
         api.load(str(world))
         api.wait_for_state(ready=True, max_wait=300)
         time.sleep(5)
-        scene(api, windows)
+        (scene if SCENE == "held" else walk_scene)(api, windows)
         time.sleep(2)  # the capture is appended every 500 ms
     finally:
         try:
@@ -322,9 +403,18 @@ def main() -> int:
         failures.append(f"only {len(labels)} of {len(SETTINGS)} settings ran")
         print("FAIL: " + "; ".join(failures))
         return 1
-    samples = track.read()
-    power = {k: mean_power(track, samples, *w) for k, w in windows.items()}
-    table(power, failures)
+    if SCENE == "held":
+        samples = track.read()
+        power = {k: mean_power(track, samples, *w) for k, w in windows.items()}
+        table(capture_levels(power), failures)
+    else:
+        table(step_levels(windows, lines), failures)
+    if "Interface" in BASES:
+        clicks = [l for l in lines if "interface sound" in l]
+        want = f"at {BASES['Interface'] / 100:.2f}"
+        print(f"interface sounds: {len(clicks)}, last: {clicks[-1:]}")
+        if not any(want in l for l in clicks):
+            failures.append(f"no interface sound played {want}")
 
     print("FAIL: " + "; ".join(failures) if failures else "PASS")
     return 1 if failures else 0

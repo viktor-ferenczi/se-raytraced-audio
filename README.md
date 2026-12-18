@@ -45,7 +45,7 @@ itself would switch it to 3D at the tool.
 ## Volume of each kind of sound
 
 The settings screen has a volume slider, from 0 to 100 %, for each kind of
-sound the plugin renders. They start at 100 % and multiply the game's master
+sound the plugin renders, and one for the interface sounds. They start at 100 % and multiply the game's master
 and game volume, so they set how loud one kind is next to the others. A moved
 slider is heard at once. The plugin tells the kinds apart by what plays the
 sound:
@@ -57,12 +57,16 @@ sound:
 | Tools | drills, grinders and welders, in hand or on a ship |
 | Blocks | every other block: machinery, air vents, doors, rotors, pistons, timers |
 | Sound blocks | sound blocks and jukeboxes |
-| Characters | footsteps, jetpacks, suits and voices of other characters, and yours in third person |
+| Characters | footsteps, jetpacks, suits and voices of other characters, and your own jetpack and suit in third person |
+| Your footsteps | your own footsteps and magnetic boots |
 | Impacts | collisions, explosions, meteors and anything not listed above |
+| Interface | clicks, screens and dialogs (terminal, inventory, ATM), HUD beeps and voice warnings |
 
-The sliders change only what the plugin renders. Sounds the game keeps (2D,
-HUD, music, voice chat, the tool in your hands in first person, vacuum
-sounds in realistic mode) follow the game's own volume sliders alone.
+Apart from Interface, the sliders change only what the plugin renders. The
+interface sounds stay with the game, which plays them 2D, and the Interface
+slider scales them there. Other sounds the game keeps (music, voice chat, the
+tool in your hands in first person, vacuum sounds in realistic mode) follow
+the game's own volume sliders alone.
 
 The engine imitates how the ear adapts to loud places. When the scene is
 very loud, a lowered slider is heard as a smaller drop than it says after a

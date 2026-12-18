@@ -31,9 +31,11 @@ internal sealed class Diagnostics
     private readonly int[] groups = new int[System.Enum.GetValues<SoundGroup>().Length];
     private readonly Queue<(uint handle, string cue, int due, int played)> pending = new();
     private readonly float[] meter = new float[2];
-    public static readonly string LogCue = System.Environment.GetEnvironmentVariable(
-        "RAYTRACED_AUDIO_LOG_CUE"
-    );
+
+    // Comma separated parts of cue names
+    private static readonly string[] LogCues = System
+        .Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_LOG_CUE")
+        ?.Split(',', System.StringSplitOptions.RemoveEmptyEntries);
     public float MaxTickMs;
     public int ListenerInside,
         Rebuilds,
@@ -115,7 +117,8 @@ internal sealed class Diagnostics
         return sb.ToString();
     }
 
-    public static bool Logs(string cue) => LogCue != null && cue != null && cue.Contains(LogCue);
+    public static bool Logs(string cue) =>
+        LogCues != null && cue != null && System.Array.Exists(LogCues, cue.Contains);
 
     public static void Log(string text) => MyLog.Default.WriteLine($"{Plugin.Name}: {text}");
 }

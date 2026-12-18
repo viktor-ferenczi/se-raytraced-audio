@@ -83,6 +83,18 @@ to 0 %, where they have to fall more than 25 dB, which is as far as the
 jetpack's own wobble lets it be measured. Sliders the script doesn't name are
 set to 0 %.
 
+With `RIG_SCENE=footsteps` the script walks 4 m back and forth on Earth in
+first person instead, and halves Your footsteps from 50 % and sets it to 0 %.
+Setting Characters to 0 % has to leave your own steps where they were. A
+setting's level is the median peak of its steps (about 120) from the plugin's
+voice meter, which reads ahead of the engine's ear: with footsteps alone the
+ear moves the capture's level by several dB from one setting to the next.
+The walk's speed and footing still move the median by up to 2 dB, so the
+tolerance here is 2.5 dB. Interface is
+at 25 % throughout, and the clicks of the settings screen have to be logged
+with that multiplier: the game plays them itself, so the capture doesn't
+hear them.
+
 Each rifle shot is a new voice of a few hundred milliseconds. It shows that a
 voice starts at its slider's level: before the fix the plugin started every
 clip at full level and lowered it through the source's fader, which glides
@@ -135,4 +147,4 @@ checks that the locally built library was loaded.
 | `RAYTRACED_AUDIO_NULL_OUTPUT=1` | render in real time into no device |
 | `RAYTRACED_AUDIO_CAPTURE` | append the whole output to this WAV every 500 ms |
 | `RAYTRACED_AUDIO_LOG_STATS=1` | log the statistics line every 300 frames, per-cue counters (started, taken over, heard, silent, inside the geometry), frame changes, rebuilds and the longest simulation tick |
-| `RAYTRACED_AUDIO_LOG_CUE` | with `LOG_STATS`, log every voice of this cue: where it started, its peak and how late it was first heard |
+| `RAYTRACED_AUDIO_LOG_CUE` | with `LOG_STATS`, log every voice of the cues whose name contains this (or one of its comma-separated parts): where it started, its peak and how late it was first heard. Interface sounds that match are logged with the volume multiplier they got |

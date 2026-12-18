@@ -1,8 +1,11 @@
+using System.Collections.Generic;
 using HarmonyLib;
+using Sandbox.Game.Components;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.EntityComponents;
 using Sandbox.Game.Weapons;
+using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks;
 using VRage.Audio;
 using VRage.Data.Audio;
@@ -19,6 +22,7 @@ public enum SoundGroup
     Blocks,
     SoundBlocks,
     Characters,
+    YourFootsteps,
     Impacts,
 }
 
@@ -36,8 +40,10 @@ internal static class SoundGroups
             return SoundGroup.Thrusters;
         switch (entity)
         {
-            case MyCharacter:
-                return SoundGroup.Characters;
+            case MyCharacter character:
+                return IsOwnStep(character, emitter)
+                    ? SoundGroup.YourFootsteps
+                    : SoundGroup.Characters;
             case IMyGunObject<MyToolBase>:
                 return SoundGroup.Tools;
             case MyUserControllableGun or IMyGunObject<MyDeviceBase> or MyAmmoBase:
@@ -60,6 +66,33 @@ internal static class SoundGroups
     private static bool IsShipSound(MyCubeGrid grid, IMy3DSoundEmitter emitter) =>
         grid?.Components.Get<MyShipSoundComponent>() is { } ship
         && System.Array.IndexOf(ShipEmitters(ship), emitter) >= 0;
+
+    /// <summary>
+    /// The local character's footsteps: its walk emitter, and the clank of
+    /// magnetic boots on its boots emitter.
+    /// </summary>
+    private static bool IsOwnStep(MyCharacter character, IMy3DSoundEmitter emitter) =>
+        character == MySession.Static?.LocalCharacter
+        && character.SoundComp is { } sound
+        && (emitter == SoundEmitters(sound)[WalkEmitter] || emitter == BootsEmitter(sound));
+
+    // MyCharacterSoundComponent.MySoundEmitterEnum.WalkState
+    private const int WalkEmitter = 2;
+
+    private static readonly AccessTools.FieldRef<
+        MyCharacterSoundComponent,
+        List<MyEntity3DSoundEmitter>
+    > SoundEmitters = AccessTools.FieldRefAccess<
+        MyCharacterSoundComponent,
+        List<MyEntity3DSoundEmitter>
+    >("m_soundEmitters");
+
+    private static readonly AccessTools.FieldRef<
+        MyCharacterSoundComponent,
+        MyEntity3DSoundEmitter
+    > BootsEmitter = AccessTools.FieldRefAccess<MyCharacterSoundComponent, MyEntity3DSoundEmitter>(
+        "m_magneticBootsEmitter"
+    );
 
     private static readonly AccessTools.FieldRef<
         MyShipSoundComponent,

@@ -31,7 +31,9 @@ public class Config : INotifyPropertyChanged
     private int blockVolume = 100;
     private int soundBlockVolume = 100;
     private int characterVolume = 100;
+    private int yourFootstepVolume = 100;
     private int impactVolume = 100;
+    private int interfaceVolume = 100;
 
     #endregion
 
@@ -186,13 +188,28 @@ public class Config : INotifyPropertyChanged
         5f,
         SliderAttribute.SliderType.Integer,
         label: "Characters",
-        description: "Footsteps, jetpacks, suits and voices of other characters, and your own in third person",
+        description: "Footsteps, jetpacks, suits and voices of other characters, and your own jetpack and suit in third person",
         unit: "%"
     )]
     public int CharacterVolume
     {
         get => characterVolume;
         set => SetField(ref characterVolume, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Your footsteps",
+        description: "Your own footsteps and magnetic boots",
+        unit: "%"
+    )]
+    public int YourFootstepVolume
+    {
+        get => yourFootstepVolume;
+        set => SetField(ref yourFootstepVolume, value);
     }
 
     [Slider(
@@ -210,6 +227,21 @@ public class Config : INotifyPropertyChanged
         set => SetField(ref impactVolume, value);
     }
 
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Interface",
+        description: "Clicks, screens and dialogs (terminal, inventory, ATM), HUD beeps and voice warnings, which the game plays itself",
+        unit: "%"
+    )]
+    public int InterfaceVolume
+    {
+        get => interfaceVolume;
+        set => SetField(ref interfaceVolume, value);
+    }
+
     /// <summary>The volume slider of a group as a gain, 0 to 1.</summary>
     public float Volume(SoundGroup group) =>
         group switch
@@ -220,6 +252,7 @@ public class Config : INotifyPropertyChanged
             SoundGroup.Blocks => blockVolume,
             SoundGroup.SoundBlocks => soundBlockVolume,
             SoundGroup.Characters => characterVolume,
+            SoundGroup.YourFootsteps => yourFootstepVolume,
             _ => impactVolume,
         } / 100f;
 
