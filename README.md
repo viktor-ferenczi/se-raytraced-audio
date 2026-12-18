@@ -55,7 +55,7 @@ sound:
 | Tools | drills, grinders and welders, in hand or on a ship |
 | Blocks | every other block: machinery, air vents, doors, rotors, pistons, timers |
 | Sound blocks | sound blocks and jukeboxes |
-| Characters | footsteps, jetpacks, suits and voices of other players, and yours in third person |
+| Characters | footsteps, jetpacks, suits and voices of other characters, and yours in third person |
 | Impacts | collisions, explosions, meteors and anything not listed above |
 
 The sliders change only what the plugin renders. Sounds the game keeps (2D,

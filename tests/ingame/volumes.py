@@ -10,15 +10,17 @@ the grinder's and the rifle's are their segment's power minus that.
 
 The sliders are moved while the world runs, through the plugin's settings
 screen (Escape, Plugins, Raytraced Audio, Settings). Halving a slider has to
-drop its source by 6 dB and leave the others within the tolerance; at 0 %
-its source has to be gone (more than 25 dB down). Sliders not named here are
-set to 0 %. Prints a table and PASS/FAIL.
+drop its source by 6 dB and leave the others within the tolerance. The
+grinder and the rifle are also set to 0 %, where they have to be gone (more
+than 25 dB down). Sliders not named here are set to 0 %. Prints a table and
+PASS/FAIL.
 
 The engine's ear adapts to loud scenes: above about 80 dB SPL it plays a
-level change at half its size, and it recovers over seconds. Held this
-close, the sources are far above that at 100 %, so the sliders start at
-10 % (the rifle at 2 %) and are halved from there, which keeps the scene in
-the band where the ear holds still and every change plays at its full size.
+level change at half its size, and its limiter caps the peaks. Held this
+close, the sources are far above that at 100 %, so the rig sets the plugin's
+Loudness to its lowest (0.05) and starts the grinder and the jetpack at 50 %
+and the rifle at 2 %. The rifle is still above the band at 1 %, the lowest
+step, so its halving may measure anywhere from 3 to 6 dB.
 
 Options (environment):
     RIG_TOLERANCE=1.5   dB
