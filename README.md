@@ -1,5 +1,7 @@
 # Raytraced Audio
 
+[![Raytraced Audio in Space Engineers (video)](https://img.youtube.com/vi/pjFWMrI_g3E/maxresdefault.jpg)](https://www.youtube.com/watch?v=pjFWMrI_g3E)
+
 A Space Engineers client plugin that renders the game's 3D sounds with
 [omg-audio](https://github.com/JustGoscha/omg-audio), a real-time path-traced
 sound engine. Rays leave the listener, find how each sound gets to your ears

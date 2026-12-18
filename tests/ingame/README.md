@@ -117,9 +117,7 @@ Instead, register a local hub folder in `Sources/sources.xml`
 (`<LocalHubSources><LocalHub>` with a `<Folder>` holding
 `Plugins/RaytracedAudio.xml`) and enable the plugin as `<GitHub><GitHubPluginConfig>`
 in the profile. The manifest is `hub/RaytracedAudio.xml` with `<Commit>` set to a
-pushed commit. While the repository is private, serve the release file from a
-loopback HTTP server and point the asset's `Url` at it; Pulsar needs
-`PULSAR_GITHUB_TOKEN` to fetch the private sources.
+pushed commit.
 
 ```bash
 RIG_CLIENT=~/.se-test/raytraced-audio-c1 RIG_EXPECT_NATIVE=/Bin/libraytraced_audio.so uv run ...
