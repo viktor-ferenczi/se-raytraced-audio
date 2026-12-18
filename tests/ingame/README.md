@@ -66,6 +66,36 @@ or FAIL:
 false) as the baseline. The script turns the game's music off in the
 instance's `SpaceEngineers.cfg`, because it would be measured with the tools.
 
+## Volume sliders
+
+`volumes.py` covers [SE-2841](https://tasks.cometworks.se/tasks/SE-2841). In
+open space in `RemoteAPITestSpace`, in third person, the character's jetpack
+(Characters) runs the whole time. The script holds a grinder (Tools) and then
+a rapid-fire rifle (Weapons) up into the sky and switches each on for 6 s.
+The jetpack's level is a 4 s segment of it alone, the grinder's and the
+rifle's are their segment minus that.
+
+It moves the sliders while the world runs, through the plugin's settings
+screen (Escape, Plugins, Raytraced Audio, Settings), and measures 2 s after
+each change. Halving a slider has to drop its source by 6 dB, within 1.5 dB,
+and leave the others where they were. The grinder and the rifle are also set
+to 0 %, where they have to fall more than 25 dB, which is as far as the
+jetpack's own wobble lets it be measured. Sliders the script doesn't name are
+set to 0 %.
+
+Each rifle shot is a new voice of a few hundred milliseconds. It shows that a
+voice starts at its slider's level: before the fix the plugin started every
+clip at full level and lowered it through the source's fader, which glides
+over about 20 ms, so a shot's crack played at full level whatever the slider
+said.
+
+The engine's ear adapts to loud scenes: above its comfortable band (about
+80 dB SPL) it plays a level change at half its size, and its limiter caps
+the peaks. The held sources at 100 % are far louder than that, so the script
+sets the plugin's Loudness to its lowest, 0.05, and starts the grinder and the
+jetpack at 50 % and the rifle at 2 %. The rifle is still above the band at
+1 %, the lowest step, so its halving may measure anywhere from 3 to 6 dB.
+
 ## One-time setup
 
 1. `cargo build --release` in `native/raytraced-audio`.

@@ -28,6 +28,7 @@ internal sealed class Diagnostics
     }
 
     private readonly Dictionary<string, Cue> cues = new();
+    private readonly int[] groups = new int[System.Enum.GetValues<SoundGroup>().Length];
     private readonly Queue<(uint handle, string cue, int due, int played)> pending = new();
     private readonly float[] meter = new float[2];
     public static readonly string LogCue = System.Environment.GetEnvironmentVariable(
@@ -51,10 +52,11 @@ internal sealed class Diagnostics
             Get(cue).Started++;
     }
 
-    public void Taken(string cue, bool inside)
+    public void Taken(string cue, bool inside, SoundGroup group)
     {
         lock (cues)
         {
+            groups[(int)group]++;
             var c = Get(cue);
             c.Taken++;
             if (inside)
@@ -96,11 +98,15 @@ internal sealed class Diagnostics
     public string Text()
     {
         var sb = new StringBuilder(
-            $"max tick {MaxTickMs:0} ms, geometry rebuilds {Rebuilds}, frame changes {FrameChanges}, listener inside geometry {ListenerInside} frames; cues (started/taken/heard/silent/inside):"
+            $"max tick {MaxTickMs:0} ms, geometry rebuilds {Rebuilds}, frame changes {FrameChanges}, listener inside geometry {ListenerInside} frames; cues (started/taken/heard/silent/inside) by group and cue:"
         );
         MaxTickMs = 0;
         lock (cues)
         {
+            sb.Append(" groups (taken):");
+            foreach (var g in System.Enum.GetValues<SoundGroup>())
+                sb.Append($" {g} {groups[(int)g]};");
+            sb.Append(" cues:");
             foreach (var kv in cues.OrderByDescending(kv => kv.Value.Started))
                 sb.Append(
                     $" {kv.Key} {kv.Value.Started}/{kv.Value.Taken}/{kv.Value.Heard}/{kv.Value.Silent}/{kv.Value.Inside};"

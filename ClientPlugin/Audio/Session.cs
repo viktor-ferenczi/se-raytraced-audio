@@ -38,6 +38,14 @@ internal sealed class Session : IDisposable
         public uint LoopClip;
         public float MaxDistance;
         public float Gain = -1;
+
+        /// <summary>
+        /// The gain the clip started at, which the source's fader scales: a
+        /// fader starts at 1 and glides, so a shot would play its first
+        /// milliseconds at full level if the gain came only by the fader.
+        /// </summary>
+        public float StartGain = 1;
+        public SoundGroup Group;
         public string CueName;
         public int Played;
     }
@@ -166,17 +174,19 @@ internal sealed class Session : IDisposable
             Emitter = emitter,
             LoopClip = loop,
             MaxDistance = Math.Max(1f, maxDistance),
+            Group = SoundGroups.Of(emitter, cue),
             CueName = cueName,
             Played = frameCounter,
         };
         SetPosition(voice);
         voice.Source = Native.ra_source_add(ctx, position, Loudness(voice));
+        voice.StartGain = voice.Gain = Math.Max(TargetGain(voice), MinStartGain);
         voice.Handle = Native.ra_play(
             ctx,
             voice.Source,
             start,
             loop,
-            1f,
+            voice.StartGain,
             GameAudio.FrequencyRatio(gameVoice)
         );
         if (voice.Handle == 0)
@@ -190,14 +200,14 @@ internal sealed class Session : IDisposable
         {
             var at = (MySector.MainCamera?.Position ?? Vector3D.Zero) + emitter.SourcePosition;
             var inside = geometry.Inside(at);
-            diag.Taken(cueName, inside);
+            diag.Taken(cueName, inside, voice.Group);
             var character = MySession.Static?.LocalCharacter;
             if (Diagnostics.Logs(cueName) && character != null)
             {
                 var feet = character.PositionComp.GetPosition();
                 var up = character.PositionComp.WorldMatrixRef.Up;
                 Diagnostics.Log(
-                    $"take {cueName} at frame {frameCounter}: inside {inside}, {Vector3D.Dot(at - feet, up):0.00} m above the feet, {(at - feet).Length():0.00} m away"
+                    $"take {cueName} ({voice.Group}) at frame {frameCounter}: inside {inside}, {Vector3D.Dot(at - feet, up):0.00} m above the feet, {(at - feet).Length():0.00} m away"
                 );
             }
         }
@@ -282,8 +292,29 @@ internal sealed class Session : IDisposable
         AcousticFrame.ToEngine(frame.Point(world), position);
     }
 
-    /// <summary>The game's volume, faded out over the last fifth of its max distance (where the game would stop it).</summary>
+    /// <summary>
+    /// Sets the source's fader to the voice's gain over the gain it started
+    /// at. Runs every frame, so a moved slider is heard at once.
+    /// </summary>
     private void UpdateGain(Voice voice)
+    {
+        var gain = TargetGain(voice);
+        // Relative, so a quiet voice still follows a slider (0.1 dB)
+        if (gain == voice.Gain || Math.Abs(gain - voice.Gain) < 0.01f * Math.Max(gain, voice.Gain))
+            return;
+        voice.Gain = gain;
+        Native.ra_source_gain(ctx, voice.Source, gain / voice.StartGain);
+    }
+
+    // The fader goes up to 256: a voice started silent can still be turned up all the way
+    private const float MinStartGain = 1f / 256;
+
+    /// <summary>
+    /// The game's volume times the player's volume of the sound's group,
+    /// faded out over the last fifth of its max distance (where the game
+    /// would stop it).
+    /// </summary>
+    private float TargetGain(Voice voice)
     {
         var distance = (float)voice.Emitter.SourcePosition.Length();
         var fade = MathHelper.Clamp(
@@ -291,11 +322,9 @@ internal sealed class Session : IDisposable
             0f,
             1f
         );
-        var gain = GameAudio.Silent(voice.Game) ? 0f : GameAudio.Volume(voice.Game) * fade;
-        if (Math.Abs(gain - voice.Gain) < 0.005f)
-            return;
-        voice.Gain = gain;
-        Native.ra_source_gain(ctx, voice.Source, gain);
+        return GameAudio.Silent(voice.Game)
+            ? 0f
+            : GameAudio.Volume(voice.Game) * fade * Config.Current.Volume(voice.Group);
     }
 
     // ---- per frame (game thread) -----------------------------------------

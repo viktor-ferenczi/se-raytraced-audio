@@ -40,6 +40,33 @@ tool in your hands in first person: the game plays a hand drill's or a grinder's
 start and loop 2D. Its shut-down sample is kept 2D too, although the game
 itself would switch it to 3D at the tool.
 
+## Volume of each kind of sound
+
+The settings screen has a volume slider, from 0 to 100 %, for each kind of
+sound the plugin renders. They start at 100 % and multiply the game's master
+and game volume, so they set how loud one kind is next to the others. A moved
+slider is heard at once. The plugin tells the kinds apart by what plays the
+sound:
+
+| Slider | What it covers |
+|---|---|
+| Thrusters | thruster blocks and a ship's own sounds: engine, wind, jump drive |
+| Weapons | guns, turrets, missile launchers, hand weapons, missiles and shots in flight |
+| Tools | drills, grinders and welders, in hand or on a ship |
+| Blocks | every other block: machinery, air vents, doors, rotors, pistons, timers |
+| Sound blocks | sound blocks and jukeboxes |
+| Characters | footsteps, jetpacks, suits and voices of other players, and yours in third person |
+| Impacts | collisions, explosions, meteors and anything not listed above |
+
+The sliders change only what the plugin renders. Sounds the game keeps (2D,
+HUD, music, voice chat, the tool in your hands in first person, vacuum
+sounds in realistic mode) follow the game's own volume sliders alone.
+
+The engine imitates how the ear adapts to loud places. When the scene is
+very loud, a lowered slider is heard as a smaller drop than it says after a
+second or so, the way a loud room sounds less loud once you are in it.
+Against the other sounds playing at the time, the kind keeps its new level.
+
 ## Known limitations
 
 - Pitch changes after a sound started (ship sounds based on speed) are not
