@@ -1245,7 +1245,8 @@ pub unsafe extern "C" fn ra_stats(ctx: *mut Ctx, out: *mut f32) {
 /// so far, [2] the GPU walk's submit to read-back (ms, 0 on the CPU),
 /// [3] 1 if the early rays walk on the GPU, [4] 1 if the tick traced a
 /// world change's extra rays, [5..13] the tick by part (ms): direct,
-/// one-edge, two-edge, early, late, chains, fold, portals.
+/// one-edge, two-edge, early, late, chains, fold, portals, [13] the last
+/// exact frame between the ticks (ms), [14] exact frames so far.
 #[no_mangle]
 pub unsafe extern "C" fn ra_trace_stats(ctx: *mut Ctx, out: *mut f32, len: u32) {
     with_game(ctx, (), |g| {
@@ -1259,6 +1260,8 @@ pub unsafe extern "C" fn ra_trace_stats(ctx: *mut Ctx, out: *mut f32, len: u32) 
             e.tick_burst() as u32 as f32,
         ];
         v.extend(e.tick_parts());
+        let (exact_ms, exacts) = e.exact_stats();
+        v.extend([exact_ms, exacts as f32]);
         for (k, x) in v.iter().take(len as usize).enumerate() {
             *out.add(k) = *x;
         }

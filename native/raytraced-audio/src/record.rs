@@ -62,12 +62,12 @@ pub(crate) use rec;
 /// half second as `cpu` lines (Linux only).
 pub fn ticks(ctx: *mut crate::Ctx, stop: std::sync::Arc<AtomicBool>) {
     let mut last = -1.0;
-    let mut s = [0f32; 13];
+    let mut s = [0f32; 15];
     let mut o = [0f32; 4];
     let mut cpu_at = Instant::now() - std::time::Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
         unsafe {
-            crate::ra_trace_stats(ctx, s.as_mut_ptr(), 13);
+            crate::ra_trace_stats(ctx, s.as_mut_ptr(), 15);
             if s[1] != last {
                 last = s[1];
                 crate::ra_stats(ctx, o.as_mut_ptr());

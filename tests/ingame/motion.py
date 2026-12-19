@@ -183,7 +183,7 @@ def main() -> int:
     frames: dict[str, list[float]] = {}
     sampler = None
     try:
-        api.wait_for_api(max_wait=300)
+        api.wait_for_api(max_wait=900)
         api.load(str(world), online_mode="OFFLINE")
         deadline = time.time() + 600
         while True:
