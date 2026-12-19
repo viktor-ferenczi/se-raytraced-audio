@@ -63,7 +63,7 @@ COLUMNS = [
     ("half block", "LargeHalfArmorBlock", "Left", "Up"),
     ("slope", "LargeBlockArmorSlope", "Forward", "Right"),
     ("window", "Window1x1Flat", "Backward", "Up"),
-    ("armor panel", "LargeArmorSlopedPanelLight", "Forward", "Right"),
+    ("armor panel", "LargeArmorSlopedPanelLight", "Backward", "Right"),
     ("reference", None, None, None),
 ]
 SPACING = 8  # cells
