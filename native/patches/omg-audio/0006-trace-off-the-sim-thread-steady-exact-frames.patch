@@ -1,0 +1,983 @@
+diff --git a/crates/omg-core/src/v3.rs b/crates/omg-core/src/v3.rs
+--- a/crates/omg-core/src/v3.rs
++++ b/crates/omg-core/src/v3.rs
+@@ -2867,66 +2867,38 @@
+     /// stochastic walk (the dense response, the reverb) is not touched:
+     /// it changes slowly and follows at the next full tick.
+     pub fn exact_taps(&mut self, world: &World, listener: Vec3, sources: &[Source]) -> Vec<Vec<Tap>> {
+-        let mut out: Vec<Vec<Tap>> = Vec::with_capacity(sources.len());
+-        for (si, s) in sources.iter().enumerate() {
+-            let mut taps = Vec::new();
+-            // the direct path, from where the source emitted what arrives
+-            if let Some(sp) = self.direct_from(si, s, listener) {
+-                let to = sp - listener;
+-                let d = to.length().max(MIN_DIST);
+-                let t = world.transmission(listener, sp, &mut self.hits);
+-                let air = air_attenuation(d);
+-                let gains: [f32; NBANDS] = core::array::from_fn(|b| t[b] * air[b] / d);
+-                if gains.iter().any(|&g| g > 1e-7) {
+-                    let dir = to * (1.0 / to.length().max(1e-6));
+-                    taps.push(Tap { key: KEY_DIRECT, delay_s: d / SPEED_OF_SOUND, dir: [dir.x, dir.y, dir.z], gains });
+-                }
+-            }
+-            // the bends, through this tick's bend points
+-            if let Some(c) = self.edge_cache.get(&s.id) {
+-                for (tap, p) in c.taps.iter().zip(&c.points) {
+-                    let last = *p.last().expect("a bend has its points");
+-                    if let Some(bp) = self.motion.emit(si, s.pos, last, polyline_len(listener, p)) {
+-                        taps.push(retimed(tap, p, listener, bp));
+-                    }
+-                }
+-            }
+-            // the mirror chains, re-solved
+-            let chains: Vec<(u64, Vec<(Vec3, f32)>)> =
+-                self.chains.iter().filter(|(k, _)| k.0 == s.id).map(|(k, c)| (k.1, c.planes.clone())).collect();
+-            let mut solved: HashMap<u32, ([f32; NBANDS], f32, Vec3)> = HashMap::default();
+-            for (key, planes) in chains {
+-                if let Some(r) = self.solve_chain_at(world, &planes, listener, si, s.pos) {
+-                    solved.insert(KEY_CHAIN_BASE + (key % KEY_CHAIN_SPAN as u64) as u32, r);
+-                }
+-            }
+-            // chains arriving together play as one tap as the full tick
+-            // plays them (`SourceState::fold`, `ECHO_MERGE_S`): their
+-            // energies summed at the lead's arrival (a chain's ground twin
+-            // 0.05 ms after it — re-solved alone, the lead dropped the rest
+-            // every exact frame, 1.4 dB)
+-            let groups: Vec<Vec<u32>> = self.state.get(&s.id).map_or(Vec::new(), |st| st.echo_on.iter().filter(|g| g.len() > 1).cloned().collect());
+-            for group in &groups {
+-                let Some(&(_, delay, _)) = solved.get(&group[0]) else { continue };
+-                let (mut e, mut d) = ([0.0f32; NBANDS], Vec3::new(0.0, 0.0, 0.0));
+-                for k in group {
+-                    if let Some((ek, _, dk)) = solved.remove(k) {
+-                        for b in 0..NBANDS {
+-                            e[b] += ek[b].max(0.0);
+-                        }
+-                        d = d + dk * ek[1];
+-                    }
+-                }
+-                let dl = d.length();
+-                let dir = if dl > 1e-9 { d * (1.0 / dl) } else { d };
+-                taps.push(Tap { key: group[0], delay_s: delay, dir: [dir.x, dir.y, dir.z], gains: core::array::from_fn(|b| e[b].sqrt()) });
+-            }
+-            for (key, (e, delay, dir)) in solved {
+-                taps.push(Tap { key, delay_s: delay, dir: [dir.x, dir.y, dir.z], gains: core::array::from_fn(|b| e[b].max(0.0).sqrt()) });
+-            }
+-            out.push(taps);
++        let (edge_cache, chains, state) = (&self.edge_cache, &self.chains, &self.state);
++        exact_taps_with(
++            world,
++            listener,
++            sources,
++            &self.motion,
++            &mut self.hits,
++            |id| edge_cache.get(&id).map(|c| (&c.taps[..], &c.points[..])),
++            |id| chains.iter().filter(|(k, _)| k.0 == id).map(|(k, c)| (k.1, c.planes.clone())).collect(),
++            |id| state.get(&id).map_or(Vec::new(), |st| st.echo_on.iter().filter(|g| g.len() > 1).cloned().collect()),
++        )
++    }
++
++    /// What the exact frames need of the last tick (`ExactState`), for
++    /// frames solved while this tracer traces the next tick elsewhere.
++    pub fn exact_state(&self) -> ExactState {
++        let mut chains: HashMap<u32, Vec<(u64, Vec<(Vec3, f32)>)>> = HashMap::default();
++        for (k, c) in &self.chains {
++            chains.entry(k.0).or_default().push((k.1, c.planes.clone()));
++        }
++        ExactState {
++            motion: self.motion.clone(),
++            hits: Vec::new(),
++            bends: self.edge_cache.iter().map(|(&id, c)| (id, (c.taps.clone(), c.points.clone()))).collect(),
++            chains,
++            echo_on: self
++                .state
++                .iter()
++                .map(|(&id, st)| (id, st.echo_on.iter().filter(|g| g.len() > 1).cloned().collect::<Vec<_>>()))
++                .filter(|(_, g)| !g.is_empty())
++                .collect(),
+         }
+-        out
+     }
+ 
+     /// The exactly solved paths (with `debug`): the direct paths and edge
+@@ -3024,12 +2996,6 @@
+         self.motion.emit(si, s.pos, listener, 0.0)
+     }
+ 
+-    /// A mirror chain solved for a moving source: the image of where the
+-    /// source was when it emitted what arrives along the chain now.
+-    fn solve_chain_at(&mut self, world: &World, planes: &[(Vec3, f32)], listener: Vec3, si: usize, cur: Vec3) -> Option<([f32; NBANDS], f32, Vec3)> {
+-        solve_chain_moving(world, planes, listener, &self.motion, si, cur, &mut self.hits)
+-    }
+-
+     /// The traced outdoor field: (unit direction, per-band energy) per
+     /// direction cell. Energy is the fraction of the listener's sphere of
+     /// directions that reaches open sky, weighted by everything lost on
+@@ -5929,6 +5895,117 @@
+     }
+ }
+ 
++/// The last tick's exact paths apart from its tracer (`Tracer::exact_state`):
++/// each source's edge bends and mirror chains, re-solved where everything
++/// is now (`exact_taps`) while the tracer traces the next tick on another
++/// thread. The estimated parts' repricing at moving doors (`reprice`) waits
++/// for the tracer.
++#[derive(Default)]
++pub struct ExactState {
++    motion: Motion,
++    hits: Vec<SegHit>,
++    bends: HashMap<u32, (Vec<Tap>, Vec<Vec<Vec3>>)>,
++    chains: HashMap<u32, Vec<(u64, Vec<(Vec3, f32)>)>>,
++    echo_on: HashMap<u32, Vec<Vec<u32>>>,
++}
++
++impl ExactState {
++    /// As `Tracer::set_motion`.
++    pub fn set_motion(&mut self, motion: Motion) {
++        self.motion = motion;
++    }
++
++    /// As `Tracer::exact_taps`, from the tick this state was taken after.
++    pub fn exact_taps(&mut self, world: &World, listener: Vec3, sources: &[Source]) -> Vec<Vec<Tap>> {
++        let (bends, chains, echo_on) = (&self.bends, &self.chains, &self.echo_on);
++        exact_taps_with(
++            world,
++            listener,
++            sources,
++            &self.motion,
++            &mut self.hits,
++            |id| bends.get(&id).map(|(t, p)| (&t[..], &p[..])),
++            |id| chains.get(&id).cloned().unwrap_or_default(),
++            |id| echo_on.get(&id).cloned().unwrap_or_default(),
++        )
++    }
++}
++
++/// `exact_taps` over the parts it reads: per source id its bends (taps
++/// and bend points), its mirror chains (key, planes) and its echo groups
++/// that play as one tap.
++#[allow(clippy::too_many_arguments)]
++fn exact_taps_with<'a>(
++    world: &World,
++    listener: Vec3,
++    sources: &[Source],
++    motion: &Motion,
++    hits: &mut Vec<SegHit>,
++    bends: impl Fn(u32) -> Option<(&'a [Tap], &'a [Vec<Vec3>])>,
++    chains_of: impl Fn(u32) -> Vec<(u64, Vec<(Vec3, f32)>)>,
++    echo_groups: impl Fn(u32) -> Vec<Vec<u32>>,
++) -> Vec<Vec<Tap>> {
++    let mut out: Vec<Vec<Tap>> = Vec::with_capacity(sources.len());
++    for (si, s) in sources.iter().enumerate() {
++        let mut taps = Vec::new();
++        // the direct path, from where the source emitted what arrives
++        if let Some(sp) = motion.emit(si, s.pos, listener, 0.0) {
++            let to = sp - listener;
++            let d = to.length().max(MIN_DIST);
++            let t = world.transmission(listener, sp, hits);
++            let air = air_attenuation(d);
++            let gains: [f32; NBANDS] = core::array::from_fn(|b| t[b] * air[b] / d);
++            if gains.iter().any(|&g| g > 1e-7) {
++                let dir = to * (1.0 / to.length().max(1e-6));
++                taps.push(Tap { key: KEY_DIRECT, delay_s: d / SPEED_OF_SOUND, dir: [dir.x, dir.y, dir.z], gains });
++            }
++        }
++        // the bends, through this tick's bend points
++        if let Some((taps_of, points)) = bends(s.id) {
++            for (tap, p) in taps_of.iter().zip(points) {
++                let last = *p.last().expect("a bend has its points");
++                if let Some(bp) = motion.emit(si, s.pos, last, polyline_len(listener, p)) {
++                    taps.push(retimed(tap, p, listener, bp));
++                }
++            }
++        }
++        // the mirror chains, re-solved
++        let chains = chains_of(s.id);
++        let mut solved: HashMap<u32, ([f32; NBANDS], f32, Vec3)> = HashMap::default();
++        for (key, planes) in chains {
++            if let Some(r) = solve_chain_moving(world, &planes, listener, motion, si, s.pos, hits) {
++                solved.insert(KEY_CHAIN_BASE + (key % KEY_CHAIN_SPAN as u64) as u32, r);
++            }
++        }
++        // chains arriving together play as one tap as the full tick
++        // plays them (`SourceState::fold`, `ECHO_MERGE_S`): their
++        // energies summed at the lead's arrival (a chain's ground twin
++        // 0.05 ms after it — re-solved alone, the lead dropped the rest
++        // every exact frame, 1.4 dB)
++        let groups = echo_groups(s.id);
++        for group in &groups {
++            let Some(&(_, delay, _)) = solved.get(&group[0]) else { continue };
++            let (mut e, mut d) = ([0.0f32; NBANDS], Vec3::new(0.0, 0.0, 0.0));
++            for k in group {
++                if let Some((ek, _, dk)) = solved.remove(k) {
++                    for b in 0..NBANDS {
++                        e[b] += ek[b].max(0.0);
++                    }
++                    d = d + dk * ek[1];
++                }
++            }
++            let dl = d.length();
++            let dir = if dl > 1e-9 { d * (1.0 / dl) } else { d };
++            taps.push(Tap { key: group[0], delay_s: delay, dir: [dir.x, dir.y, dir.z], gains: core::array::from_fn(|b| e[b].sqrt()) });
++        }
++        for (key, (e, delay, dir)) in solved {
++            taps.push(Tap { key, delay_s: delay, dir: [dir.x, dir.y, dir.z], gains: core::array::from_fn(|b| e[b].max(0.0).sqrt()) });
++        }
++        out.push(taps);
++    }
++    out
++}
++
+ /// An edge path's tap for where listener and source are now: its delay
+ /// and arrival direction through the same bend points (its gains as
+ /// found).
+diff --git a/crates/omg-audio/src/sim.rs b/crates/omg-audio/src/sim.rs
+--- a/crates/omg-audio/src/sim.rs
++++ b/crates/omg-audio/src/sim.rs
+@@ -17,7 +17,7 @@
+ use omg_core::mesh::{Mesh, MeshBuilder};
+ use omg_core::params::{ParamBlock, RemoteReverb, Tap};
+ use omg_core::v3::walker::{trace_with, V3Walker};
+-use omg_core::v3::{Aperture, Budget, DenseResponse, Motion, Source, Track, Tracer, World};
++use omg_core::v3::{Aperture, Budget, DenseResponse, ExactState, Motion, Source, SourceField, Track, Tracer, World};
+ use std::collections::VecDeque;
+ use omg_dsp::dense::{build_kernel_max, DenseKernel, KernelBuilder};
+ use std::sync::Arc;
+@@ -442,6 +442,56 @@
+ }
+ 
+ /// The acoustic world: geometry, objects, sources, listener.
++/// A full tick's trace out of the simulation (`Simulation::tick_begin`):
++/// the tracer and walker with what they trace, run anywhere
++/// (`TickJob::run`), handed back with `Simulation::tick_done`.
++pub struct TickJob {
++    tracer: Tracer,
++    walker: Option<Box<dyn V3Walker>>,
++    mesh: Arc<Mesh>,
++    panels: Vec<(Vec3, Vec3, Material)>,
++    apertures: Vec<Aperture>,
++    grade: Option<f32>,
++    ear: Vec3,
++    srcs: Vec<Source>,
++    budget: Budget,
++    cpu_budget: Budget,
++    tick: u64,
++    now: f64,
++    ids: Vec<SourceId>,
++    onsets: Vec<f32>,
++    geo_gen: u64,
++    walker_gen: u64,
++    /// The ghosts made before it began (`Simulation::new_ghosts`).
++    ghosts: usize,
++    fields: Vec<SourceField>,
++}
++
++impl TickJob {
++    /// Trace (the tick's whole cost).
++    pub fn run(&mut self) {
++        let world = World { grade: self.grade, pockets: &[], apertures: &self.apertures, ..World::new(&self.mesh, &self.panels) };
++        let walker = self.walker.as_mut().map(|w| &mut **w as &mut dyn V3Walker);
++        self.fields = trace_with(&mut self.tracer, &world, self.ear, &self.srcs, self.budget, self.cpu_budget, walker);
++    }
++}
++
++/// A frame without the ghosts not handed over yet (their sources jumped
++/// since the trace began): the next tick announces them.
++fn without_ghosts(mut f: Frame, pending: &[(SourceId, SourceId)]) -> Frame {
++    if !pending.is_empty() {
++        f.blocks.retain(|(id, _)| !pending.iter().any(|&(g, _)| g == *id));
++        f.kernels.retain(|(id, _)| !pending.iter().any(|&(g, _)| g == *id));
++    }
++    f
++}
++
++/// A change to the tracer's per-source state made while it is out.
++enum TracerOp {
++    Fork(u32, u32),
++    Reset(u32),
++}
++
+ pub struct Simulation {
+     cfg: Config,
+     mesh: Arc<Mesh>,
+@@ -451,6 +501,17 @@
+     /// `Config::walker_thread`: the walker being built (None in it: no
+     /// GPU after all).
+     walker_coming: Option<std::sync::mpsc::Receiver<Option<Box<dyn V3Walker>>>>,
++    /// A full tick traces elsewhere (`tick_begin`): its tracer and walker
++    /// are out (`tracer` is a stand-in), the exact frames solve from the
++    /// last tick's paths (`exact_snap`), and changes to the tracer wait
++    /// (`held_ops`). The generations tell a trace that comes back after
++    /// the geometry or the walker changed.
++    tracer_out: bool,
++    walker_out: bool,
++    exact_snap: Option<ExactState>,
++    held_ops: Vec<TracerOp>,
++    geo_gen: u64,
++    walker_gen: u64,
+     sources: Vec<Src>,
+     objects: Vec<Obj>,
+     listener: Listener,
+@@ -666,6 +727,12 @@
+             cfg,
+             mesh: Arc::new(MeshBuilder::new().build()),
+             walker_coming: None,
++            tracer_out: false,
++            walker_out: false,
++            exact_snap: None,
++            held_ops: Vec::new(),
++            geo_gen: 0,
++            walker_gen: 0,
+             grade: None,
+             tracer: {
+                 let mut t = Tracer::new(cfg.seed);
+@@ -727,24 +794,43 @@
+         let cfg = cfg.engine();
+         let rebuild = cfg.compute != self.cfg.compute || cfg.v4 != self.cfg.v4 || cfg.gpu_budget != self.cfg.gpu_budget;
+         self.cfg = cfg;
+-        self.tracer.v4 = cfg.v4;
+-        self.tracer.v5 = cfg.v5;
+-        self.tracer.v6 = cfg.v6;
+-        self.tracer.v61 = cfg.v61;
+-        self.tracer.v62 = cfg.v62;
+-        self.tracer.v63 = cfg.v63;
+-        self.tracer.v64 = cfg.v64;
+-        self.tracer.v65 = cfg.v65;
+-        self.tracer.v66 = cfg.v66;
+-        self.tracer.portals = cfg.portals;
+-        self.tracer.guide = cfg.guide;
+-        self.tracer.clearance = cfg.clearance;
+-        self.tracer.threads = cfg.walk_threads;
++        self.configure_tracer();
+         if rebuild {
+             self.make_walker();
+         }
+     }
+ 
++    /// The config's engine flags on the tracer.
++    fn configure_tracer(&mut self) {
++        let (t, cfg) = (&mut self.tracer, &self.cfg);
++        t.v4 = cfg.v4;
++        t.v5 = cfg.v5;
++        t.v6 = cfg.v6;
++        t.v61 = cfg.v61;
++        t.v62 = cfg.v62;
++        t.v63 = cfg.v63;
++        t.v64 = cfg.v64;
++        t.v65 = cfg.v65;
++        t.v66 = cfg.v66;
++        t.portals = cfg.portals;
++        t.guide = cfg.guide;
++        t.clearance = cfg.clearance;
++        t.threads = cfg.walk_threads;
++    }
++
++    /// A change of a source's traced state: now, or when the tracer is
++    /// back from a trace in flight.
++    fn tracer_op(&mut self, op: TracerOp) {
++        if self.tracer_out {
++            self.held_ops.push(op);
++            return;
++        }
++        match op {
++            TracerOp::Fork(id, ghost) => self.tracer.fork(id, ghost),
++            TracerOp::Reset(id) => self.tracer.reset(id),
++        }
++    }
++
+     /// Replace the level geometry (builds its acceleration structure:
+     /// milliseconds for a building, ~a second for a town — do it at load).
+     pub fn set_geometry(&mut self, geometry: Geometry) {
+@@ -753,20 +839,13 @@
+         self.grade = grade;
+         // the smoothed fields belong to the old world
+         self.tracer = Tracer::new(self.cfg.seed);
+-        self.tracer.v4 = self.cfg.v4;
+-        self.tracer.v5 = self.cfg.v5;
+-        self.tracer.v6 = self.cfg.v6;
+-        self.tracer.v61 = self.cfg.v61;
+-        self.tracer.v62 = self.cfg.v62;
+-        self.tracer.v63 = self.cfg.v63;
+-        self.tracer.v64 = self.cfg.v64;
+-        self.tracer.v65 = self.cfg.v65;
+-        self.tracer.v66 = self.cfg.v66;
+-        self.tracer.portals = self.cfg.portals;
+-        self.tracer.guide = self.cfg.guide;
+-        self.tracer.clearance = self.cfg.clearance;
+-        self.tracer.threads = self.cfg.walk_threads;
++        self.configure_tracer();
+         self.tracer.debug = self.debug_paths;
++        // a trace in flight was of the old world
++        self.geo_gen += 1;
++        self.tracer_out = false;
++        self.exact_snap = None;
++        self.held_ops.clear();
+         for s in &mut self.sources {
+             s.traced = None;
+         }
+@@ -779,6 +858,8 @@
+     pub fn set_walker(&mut self, walker: Option<Box<dyn V3Walker>>) {
+         match walker {
+             Some(w) => {
++                self.walker_gen += 1;
++                self.walker_out = false;
+                 self.walker_coming = None;
+                 self.walker = Some(w);
+             }
+@@ -789,7 +870,7 @@
+     /// Is the walk running on the GPU (`Compute::Gpu` asked for and an
+     /// adapter found)? Without one the CPU walks.
+     pub fn gpu_active(&self) -> bool {
+-        self.walker.is_some()
++        self.walker.is_some() || self.walker_out
+     }
+ 
+     /// `Config::walker_thread`: the GPU walker is still being built (the
+@@ -861,6 +942,7 @@
+         let Some(rx) = &self.walker_coming else { return };
+         match rx.try_recv() {
+             Ok(w) => {
++                self.walker_gen += 1;
+                 self.walker = w;
+                 self.walker_coming = None;
+             }
+@@ -870,6 +952,8 @@
+     }
+ 
+     fn make_walker(&mut self) {
++        self.walker_gen += 1;
++        self.walker_out = false;
+         self.walker = None;
+         self.walker_coming = None;
+         if matches!(self.cfg.compute, Compute::Gpu | Compute::GpuSync) {
+@@ -976,7 +1060,7 @@
+             s.track = VecDeque::from([(now, p)]);
+             s.seen = (now, p);
+             s.since = now;
+-            self.tracer.fork(id.0, gid.0);
++            self.tracer_op(TracerOp::Fork(id.0, gid.0));
+             self.new_ghosts.push((gid, id));
+             self.sources.push(ghost);
+         }
+@@ -1018,7 +1102,7 @@
+ 
+     pub fn remove_source(&mut self, id: SourceId) {
+         self.sources.retain(|s| s.id != id);
+-        self.tracer.reset(id.0);
++        self.tracer_op(TracerOp::Reset(id.0));
+     }
+ 
+     pub fn source_count(&self) -> usize {
+@@ -1332,16 +1416,40 @@
+ 
+     /// Trace once and return every source's paths.
+     pub fn tick(&mut self) -> Frame {
++        let mut job = self.begin_tick(false);
++        job.run();
++        self.end_tick(job, false).expect("the world is the one traced")
++    }
++
++    /// A full tick in two halves, for a host that traces on a thread of
++    /// its own while exact frames (`tick_exact`) go on from the last
++    /// tick's paths: the sources to trace and the tracer, taken out
++    /// (`TickJob::run` traces them); `tick_done` takes the result.
++    pub fn tick_begin(&mut self) -> TickJob {
++        self.begin_tick(true)
++    }
++
++    /// A full tick's second half (`tick_begin`): the traced fields into
++    /// the sources' blocks, then the exact paths solved again for where
++    /// everything is now — it moved while the trace ran. None when the
++    /// geometry changed meanwhile: the trace was of the old world.
++    pub fn tick_done(&mut self, job: TickJob) -> Option<Frame> {
++        self.end_tick(job, true)
++    }
++
++    fn begin_tick(&mut self, snapshot: bool) -> TickJob {
+         self.take_walker();
+         if !self.clock_given {
+             self.clock += self.cfg.tick_s as f64;
+         }
+         self.tick_no += 1;
+         let tick = self.tick_no;
+-        self.frame_no += 1;
+-        let version = self.frame_no;
+         let ear = v3(self.listener.position);
+-        self.exact_at = Some((ear, self.sources.iter().map(|s| s.pos).collect(), self.objects_sig(), self.clock));
++        // (a tick traced elsewhere publishes nothing now: the exact frames
++        // go on comparing with what the last frame had)
++        if !snapshot {
++            self.exact_at = Some((ear, self.sources.iter().map(|s| s.pos).collect(), self.objects_sig(), self.clock));
++        }
+ 
+         self.collect_panels();
+ 
+@@ -1390,7 +1498,6 @@
+             budget.late_rays *= LATE_FACTOR_V66;
+             cpu_budget.late_rays *= LATE_FACTOR_V66;
+         }
+-        let world = World { grade: self.grade, pockets: &[], apertures: &self.apertures, ..World::new(&self.mesh, &self.panels) };
+         let traced: Vec<&Src> = self.picks.iter().map(|&(_, i)| &self.sources[i]).collect();
+         let mo = motion(self.clock, &traced);
+         let onsets: Vec<f32> = traced
+@@ -1398,15 +1505,68 @@
+             .enumerate()
+             .map(|(k, s)| (mo.emit(k, s.pos, ear, 0.0).unwrap_or(s.pos) - ear).length() / omg_core::SPEED_OF_SOUND)
+             .collect();
+-        self.tracer.set_motion(mo);
+-        let walker = self.walker.as_mut().map(|w| &mut **w as &mut dyn V3Walker);
+-        let fields = trace_with(&mut self.tracer, &world, ear, &srcs, budget, cpu_budget, walker);
++        if snapshot {
++            self.exact_snap = Some(self.tracer.exact_state());
++        }
++        let mut tracer = std::mem::replace(&mut self.tracer, Tracer::new(self.cfg.seed));
++        tracer.set_motion(mo);
++        let walker = self.walker.take();
++        self.tracer_out = true;
++        self.walker_out = walker.is_some();
++        TickJob {
++            tracer,
++            walker,
++            mesh: self.mesh.clone(),
++            panels: self.panels.clone(),
++            apertures: self.apertures.clone(),
++            grade: self.grade,
++            ear,
++            srcs,
++            budget,
++            cpu_budget,
++            tick,
++            now: self.clock,
++            ids: self.picks.iter().map(|&(_, i)| self.sources[i].id).collect(),
++            onsets,
++            geo_gen: self.geo_gen,
++            walker_gen: self.walker_gen,
++            ghosts: self.new_ghosts.len(),
++            fields: Vec::new(),
++        }
++    }
++
++    fn end_tick(&mut self, job: TickJob, refresh: bool) -> Option<Frame> {
++        let TickJob { mut tracer, walker, srcs, tick, now, ids, onsets, geo_gen, walker_gen, fields, ghosts, .. } = job;
++        self.tracer_out = false;
++        self.walker_out = false;
++        self.exact_snap = None;
++        if geo_gen != self.geo_gen {
++            return None;
++        }
++        // a walker made meanwhile (a config change, the build thread's)
++        // replaces the one that walked
++        if walker_gen == self.walker_gen {
++            self.walker = walker;
++        }
++        std::mem::swap(&mut self.tracer, &mut tracer);
++        self.configure_tracer();
++        self.tracer.debug = self.debug_paths;
++        if !self.debug_paths {
++            self.tracer.clear_debug_paths();
++        }
++        for op in std::mem::take(&mut self.held_ops) {
++            self.tracer_op(op);
++        }
++        self.frame_no += 1;
++        let version = self.frame_no;
++        let ear = v3(self.listener.position);
+ 
+         // fields → blocks (the generic half of the demo's WorldSim::v3_blocks)
+         let mut first_traced = Vec::new();
+-        let (v64, v66, now) = (self.cfg.v64, self.cfg.v66, self.clock);
+-        for ((&(_, i), f), onset_s) in self.picks.iter().zip(fields).zip(onsets) {
+-            let s = &mut self.sources[i];
++        let (v64, v66) = (self.cfg.v64, self.cfg.v66);
++        for (((id, f), onset_s), traced_at) in ids.into_iter().zip(fields).zip(onsets).zip(srcs.iter().map(|x| x.pos)) {
++            // (a source removed while the trace ran is gone)
++            let Some(s) = self.sources.iter_mut().find(|s| s.id == id) else { continue };
+             if s.traced.is_none() {
+                 first_traced.push(s.id);
+             }
+@@ -1452,7 +1612,7 @@
+             pb.early = omg_core::params::DenseEarly { level: f.early.level.map(|l| l * g * k), ..f.early };
+             s.block = pb;
+             s.repriced = [[1.0; NBANDS]; 2];
+-            s.traced = Some((s.pos, tick));
++            s.traced = Some((traced_at, tick));
+         }
+         let now = self.clock;
+         for s in &mut self.sources {
+@@ -1481,7 +1641,15 @@
+         let env = crate::env::environment(&sky, &self.outdoor_context(ear));
+         self.last_sky = sky.clone();
+         self.last_env = env.clone();
+-        Frame {
++        // the ghosts of the jumps before the trace began go out with it;
++        // a jump since waits for the next tick (its source was traced
++        // where it was)
++        let handed: Vec<(SourceId, SourceId)> = self.new_ghosts.drain(..ghosts.min(self.new_ghosts.len())).collect();
++        if refresh {
++            self.exact_at = Some((ear, self.sources.iter().map(|s| s.pos).collect(), self.objects_sig(), self.clock));
++            self.exact_solve(version);
++        }
++        Some(without_ghosts(Frame {
+             version,
+             listener: self.listener,
+             time: self.clock_given.then_some(self.clock),
+@@ -1489,9 +1657,11 @@
+             kernels: self.sources.iter().filter_map(|s| s.kernel.as_ref().map(|k| (s.id, k.0.clone()))).collect(),
+             sky,
+             first_traced,
+-            ghosts: std::mem::take(&mut self.new_ghosts),
++            ghosts: handed,
+             env,
+-        }
++        },
++            &self.new_ghosts,
++        ))
+     }
+ 
+     /// Between full ticks (as often as a host likes — every frame, or
+@@ -1525,16 +1695,58 @@
+             }
+             None => true,
+         };
+-        // (a source jumped: the next full tick traces its ghost and hands
+-        // both over together)
+-        if (!moved && !landed) || self.frame_no == 0 || !self.new_ghosts.is_empty() {
++        // (a source that jumped and its ghost wait for the next full tick:
++        // it traces the ghost and hands both over together)
++        // (nothing traced yet: nothing to solve again)
++        if (!moved && !landed) || self.frame_no == 0 || self.sources.iter().all(|s| s.traced.is_none()) {
+             return None;
+         }
+         self.exact_at = Some((ear, self.sources.iter().map(|s| s.pos).collect(), sig, now));
++        self.frame_no += 1;
++        let version = self.frame_no;
++        self.exact_solve(version);
++        Some(without_ghosts(Frame {
++            version,
++            listener: self.listener,
++            time: self.clock_given.then_some(self.clock),
++            blocks: self.sources.iter().map(|s| (s.id, s.block.clone())).collect(),
++            kernels: self.sources.iter().filter_map(|s| s.kernel.as_ref().map(|k| (s.id, k.0.clone()))).collect(),
++            sky: self.last_sky.clone(),
++            first_traced: Vec::new(),
++            ghosts: Vec::new(),
++            env: self.last_env.clone(),
++        },
++            &self.new_ghosts,
++        ))
++    }
++
++    /// A source jumped, its ghost not handed over yet (`Frame::ghosts`):
++    /// the next full tick should come soon.
++    pub fn wants_tick(&self) -> bool {
++        !self.new_ghosts.is_empty()
++    }
++
++    /// A source that jumped, or its ghost, till a full tick hands them
++    /// over: the exact frames leave them as they were.
++    fn jumping(&self, id: SourceId) -> bool {
++        self.new_ghosts.iter().any(|&(g, p)| g == id || p == id)
++    }
++
++    /// The exact paths solved again where everything is now (the direct
++    /// paths, the bends, the mirror chains; v6.2: the estimated parts
++    /// priced at the doors as they are) into the blocks: one that changed
++    /// gets `version`. From the last tick's paths while a trace is out
++    /// (its doors priced when it is back).
++    fn exact_solve(&mut self, version: u64) {
++        let (ear, now) = (v3(self.listener.position), self.clock);
+         self.collect_panels();
+         let world = World { grade: self.grade, pockets: &[], apertures: &self.apertures, ..World::new(&self.mesh, &self.panels) };
+-        let idx: Vec<usize> =
+-            (0..self.sources.len()).filter(|&i| sounding(&self.sources[i], now, ear) && self.sources[i].traced.is_some()).collect();
++        let idx: Vec<usize> = (0..self.sources.len())
++            .filter(|&i| {
++                let s = &self.sources[i];
++                sounding(s, now, ear) && s.traced.is_some() && !self.jumping(s.id)
++            })
++            .collect();
+         let srcs: Vec<Source> = idx
+             .iter()
+             .map(|&i| {
+@@ -1549,10 +1761,17 @@
+             .enumerate()
+             .map(|(k, s)| (mo.emit(k, s.pos, ear, 0.0).unwrap_or(s.pos) - ear).length() / omg_core::SPEED_OF_SOUND)
+             .collect();
+-        self.tracer.set_motion(mo);
+-        let taps = self.tracer.exact_taps(&world, ear, &srcs);
+-        self.frame_no += 1;
+-        let version = self.frame_no;
++        let taps = match self.exact_snap.as_mut().filter(|_| self.tracer_out) {
++            Some(x) => {
++                x.set_motion(mo);
++                x.exact_taps(&world, ear, &srcs)
++            }
++            None => {
++                self.tracer.set_motion(mo);
++                self.tracer.exact_taps(&world, ear, &srcs)
++            }
++        };
++        let reprice = !self.tracer_out;
+         for (k, &i) in idx.iter().enumerate() {
+             let s = &mut self.sources[i];
+             let g = s.gain;
+@@ -1575,7 +1794,7 @@
+             }
+             // v6.2: the estimated parts priced at the apertures as they
+             // are now (a door on its way between two ticks)
+-            if let Some(r) = self.tracer.reprice(s.id.0, &self.apertures) {
++            if let Some(r) = self.tracer.reprice(s.id.0, &self.apertures).filter(|_| reprice) {
+                 let step = |part: usize| -> [f32; NBANDS] { core::array::from_fn(|b| (r[part][b] / s.repriced[part][b].max(1e-9)).sqrt()) };
+                 let (early, late) = (step(0), step(1));
+                 if early.iter().chain(&late).any(|&x| (x - 1.0).abs() > 1e-4) {
+@@ -1603,17 +1822,6 @@
+                 s.block.version = version;
+             }
+         }
+-        Some(Frame {
+-            version,
+-            listener: self.listener,
+-            time: self.clock_given.then_some(self.clock),
+-            blocks: self.sources.iter().map(|s| (s.id, s.block.clone())).collect(),
+-            kernels: self.sources.iter().filter_map(|s| s.kernel.as_ref().map(|k| (s.id, k.0.clone()))).collect(),
+-            sky: self.last_sky.clone(),
+-            first_traced: Vec::new(),
+-            ghosts: Vec::new(),
+-            env: self.last_env.clone(),
+-        })
+     }
+ 
+     /// The enabled objects as the walk's panels, and (v6.2) every object's
+diff --git a/crates/omg-audio/src/threaded.rs b/crates/omg-audio/src/threaded.rs
+--- a/crates/omg-audio/src/threaded.rs
++++ b/crates/omg-audio/src/threaded.rs
+@@ -140,6 +140,8 @@
+     Listener([f32; 3], f32, f32, f32, f64),
+     Config(Config),
+     DebugPaths(bool),
++    /// A full tick traced on the trace thread, and how long it took.
++    Traced(Box<crate::sim::TickJob>, Duration),
+ }
+ 
+ /// Latest-value handoff of frames, plus the return path that sends a
+@@ -243,13 +245,13 @@
+         let exact = (cfg.exact_hz > cfg.tick_hz).then(|| Duration::from_secs_f32(1.0 / cfg.exact_hz.min(1000.0)));
+         let paths = Arc::new(Mutex::new(Vec::new()));
+         let thread = {
+-            let (slot, stats, stop, sim_cfg) = (slot.clone(), stats.clone(), stop.clone(), cfg.sim);
++            let (slot, stats, stop, sim_cfg, done) = (slot.clone(), stats.clone(), stop.clone(), cfg.sim, sim_tx.clone());
+             let paths = paths.clone();
+             std::thread::Builder::new()
+                 .name("omg-audio-sim".into())
+                 .spawn(move || {
+                     let tick_s = period.as_secs_f32();
+-                    sim_loop(Simulation::new(Config { sample_rate, tick_s, ..sim_cfg }), sim_rx, slot, stats, paths, stop, period, exact)
++                    sim_loop(Simulation::new(Config { sample_rate, tick_s, ..sim_cfg }), sim_rx, done, slot, stats, paths, stop, period, exact)
+                 })
+                 .expect("spawn the simulation thread")
+         };
+@@ -521,12 +523,19 @@
+         SimCmd::Listener(p, y, pi, r, t) => sim.set_listener_at(p, y, pi, r, t),
+         SimCmd::Config(c) => sim.set_config(c),
+         SimCmd::DebugPaths(on) => sim.set_debug_paths(on),
++        SimCmd::Traced(..) => unreachable!("taken by the loop"),
+     }
+ }
+ 
++/// The simulation thread: full ticks at `period`, traced on a thread of
++/// their own, and exact frames at `exact` all the while — the trace
++/// doesn't hold them up, so moving paths follow at an even pace however
++/// long a tick takes (SE-2901).
++#[allow(clippy::too_many_arguments)]
+ fn sim_loop(
+     mut sim: Simulation,
+     rx: mpsc::Receiver<SimCmd>,
++    done: mpsc::Sender<SimCmd>,
+     slot: Arc<FrameSlot>,
+     stats: Arc<Stats>,
+     paths: Arc<Mutex<Vec<DebugPath>>>,
+@@ -534,15 +543,22 @@
+     period: Duration,
+     exact: Option<Duration>,
+ ) {
+-    let mut next = Instant::now();
+-    let mut held: Vec<SimCmd> = Vec::new();
+-    while !stop.load(Ordering::Relaxed) {
+-        for c in held.drain(..).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
+-            handle(&mut sim, c);
+-        }
+-        let t0 = Instant::now();
+-        let frame = Box::new(sim.tick());
+-        stats.tick_us.store(t0.elapsed().as_micros().min(u32::MAX as u128) as u32, Ordering::Relaxed);
++    let (jobs, job_rx) = mpsc::channel::<Box<crate::sim::TickJob>>();
++    let tracer = std::thread::Builder::new()
++        .name("omg-audio-trace".into())
++        .spawn(move || {
++            while let Ok(mut job) = job_rx.recv() {
++                let t0 = Instant::now();
++                job.run();
++                if done.send(SimCmd::Traced(job, t0.elapsed())).is_err() {
++                    break;
++                }
++            }
++        })
++        .ok();
++    let finish = |sim: &mut Simulation, job: Box<crate::sim::TickJob>, took: Duration| {
++        let frame = sim.tick_done(*job);
++        stats.tick_us.store(took.as_micros().min(u32::MAX as u128) as u32, Ordering::Relaxed);
+         stats.ticks.fetch_add(1, Ordering::Relaxed);
+         stats.walk_us.store((sim.gpu_walk_ms() * 1000.0) as u32, Ordering::Relaxed);
+         stats.gpu_found.store(sim.gpu_active(), Ordering::Relaxed);
+@@ -554,58 +570,110 @@
+         if sim.debug_paths_enabled() {
+             *paths.lock().unwrap() = sim.debug_paths();
+         }
+-        slot.publish(frame);
+-        next += period;
+-        let mut next_exact = Instant::now() + exact.unwrap_or(period);
+-        // wait for the next tick — exact frames meanwhile (the direct
+-        // paths, bends and mirror chains where everything is now: moving
+-        // sounds follow at this rate) — or not: a source switched on is
+-        // traced at once (a thrown ball's sound waits for its first paths)
+-        loop {
+-            let now = Instant::now();
+-            if next <= now {
+-                next = now; // fell behind: don't try to catch up in a burst
+-                break;
++        // (None: the geometry changed while it traced; the next tick
++        // traces the new one)
++        if let Some(f) = frame {
++            slot.publish(Box::new(f));
++        }
++    };
++    let mut next = Instant::now();
++    let mut next_exact = Instant::now() + exact.unwrap_or(period);
++    let mut in_flight = false;
++    let mut held: Vec<SimCmd> = Vec::new();
++    while !stop.load(Ordering::Relaxed) {
++        let now = Instant::now();
++        // the next full tick, when it is due and none is out (at once
++        // when a source jumped: its ghost waits for it)
++        if !in_flight && (now >= next || sim.wants_tick()) {
++            for c in held.drain(..).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
++                handle(&mut sim, c);
+             }
+-            if let Some(e) = exact {
+-                if now >= next_exact {
+-                    for c in held.drain(..) {
+-                        handle(&mut sim, c);
++            let mut job = Box::new(sim.tick_begin());
++            next = (next + period).max(now);
++            match &tracer {
++                Some(_) => {
++                    if let Err(e) = jobs.send(job) {
++                        job = e.0;
++                        job.run();
++                        finish(&mut sim, job, now.elapsed());
++                    } else {
++                        in_flight = true;
+                     }
+-                    let t0 = Instant::now();
+-                    if let Some(f) = sim.tick_exact() {
+-                        stats.exact_us.store(t0.elapsed().as_micros().min(u32::MAX as u128) as u32, Ordering::Relaxed);
+-                        stats.exacts.fetch_add(1, Ordering::Relaxed);
+-                        slot.publish(Box::new(f));
+-                    }
+-                    next_exact = Instant::now() + e;
+-                    continue;
++                }
++                None => {
++                    job.run();
++                    finish(&mut sim, job, now.elapsed());
+                 }
+             }
+-            let until = if exact.is_some() { next.min(next_exact) } else { next };
+-            match rx.recv_timeout(until.saturating_duration_since(now)) {
+-                Ok(c) => {
+-                    let wakes = match &c {
+-                        SimCmd::AddSource(_, d) => d.active,
+-                        SimCmd::SetSource(id, _, on, _, _) => *on && !sim.is_active(*id),
+-                        _ => false,
+-                    };
+-                    held.push(c);
+-                    if wakes {
+-                        next = Instant::now();
+-                        break;
+-                    }
++            if !in_flight {
++                next_exact = Instant::now() + exact.unwrap_or(period);
++            }
++            continue;
++        }
++        // exact frames (the direct paths, bends and mirror chains where
++        // everything is now: moving sounds follow at this rate), while
++        // the trace runs too
++        if let Some(e) = exact {
++            if now >= next_exact {
++                for c in held.drain(..) {
++                    handle(&mut sim, c);
+                 }
+-                // the tick's time (or an exact frame's: the loop decides)
+-                Err(mpsc::RecvTimeoutError::Timeout) => {
+-                    if exact.is_none() {
+-                        break;
+-                    }
++                let t0 = Instant::now();
++                if let Some(f) = sim.tick_exact() {
++                    stats.exact_us.store(t0.elapsed().as_micros().min(u32::MAX as u128) as u32, Ordering::Relaxed);
++                    stats.exacts.fetch_add(1, Ordering::Relaxed);
++                    slot.publish(Box::new(f));
++                }
++                next_exact = Instant::now() + e;
++                continue;
++            }
++        }
++        // wait for a command, the trace, or the next deadline (checking
++        // `stop` at least every period)
++        let mut until = now + period;
++        if !in_flight {
++            until = until.min(next);
++        }
++        if exact.is_some() {
++            until = until.min(next_exact);
++        }
++        match rx.recv_timeout(until.saturating_duration_since(now)) {
++            Ok(SimCmd::Traced(job, took)) => {
++                in_flight = false;
++                // the newest places first: the tick's exact paths are
++                // solved again for them
++                for c in held.drain(..) {
++                    handle(&mut sim, c);
++                }
++                finish(&mut sim, job, took);
++                if let Some(e) = exact {
++                    next_exact = Instant::now() + e;
+                 }
+-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+             }
++            Ok(c) => {
++                // a source switched on is traced at once (a thrown ball's
++                // sound waits for its first paths), or right after the
++                // tick that is out
++                let wakes = match &c {
++                    SimCmd::AddSource(_, d) => d.active,
++                    SimCmd::SetSource(id, _, on, _, _) => *on && !sim.is_active(*id),
++                    _ => false,
++                };
++                held.push(c);
++                if wakes {
++                    next = Instant::now();
++                }
++            }
++            Err(mpsc::RecvTimeoutError::Timeout) => {}
++            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+         }
+     }
++    // the trace in flight comes back before the thread ends (a GPU
++    // walker torn down at process exit crashed a driver)
++    drop(jobs);
++    if let Some(t) = tracer {
++        let _ = t.join();
++    }
+ }
+ 
+ impl AudioOut {

@@ -140,9 +140,13 @@ seconds), and the CPU traces until it is ready.
 On the test laptop (Ryzen AI 9 HX 370 with Radeon 890M, Linux) in the Alpha
 Station lounge of Octahedron Design the simulation tick went from 32 ms to
 5 ms, the game used about one CPU core less, and the GPU was about 15 % busier.
-The reflections the GPU finds are heard one tick (50 ms) later than the CPU's,
-while the direct sound follows you more often, because the simulation thread
-is free for the frames between the ticks.
+The reflections the GPU finds are heard one tick (50 ms) later than the CPU's.
+
+On the CPU and on the GPU alike the full trace runs on a thread of its own, so
+it never holds up the direct sound: between two traces the engine re-solves
+the direct paths, the bends around edges and the strongest echoes for where
+you are, at an even pace (on the test laptop every 16-18 ms while walking).
+A sound that teleports waits for the next full trace to move.
 
 ## Known limitations
 

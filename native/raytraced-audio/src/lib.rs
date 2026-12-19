@@ -1773,7 +1773,7 @@ mod walker_thread {
     use omg_audio::{Geometry, Simulation, SourceDesc};
 
     /// A metal room, 10 x 3 x 8 m, walls 0.2 m thick.
-    fn room() -> Geometry {
+    pub(super) fn room() -> Geometry {
         let mut g = Geometry::new();
         let m = g.material(Material::METAL);
         let (a, b) = ([-5.0, 0.0, -4.0], [5.0, 3.0, 4.0]);
@@ -1812,5 +1812,99 @@ mod walker_thread {
         }
         assert!(!sim.gpu_coming(), "the walker's build ended");
         println!("GPU walker: {}", sim.gpu_active());
+    }
+}
+
+#[cfg(test)]
+mod steady_frames {
+    use super::*;
+    use omg_audio::threaded::{Engine, EngineConfig};
+    use omg_audio::SourceDesc;
+
+    /// SE-2901: a full tick traces on a thread of its own, so the exact
+    /// frames (the direct paths, bends and mirror chains) keep coming
+    /// while it runs. Before, the trace held the simulation thread: with
+    /// ticks longer than their period no exact frame ran at all, and
+    /// moving paths stood still for a whole trace, then jumped.
+    #[test]
+    fn exact_frames_go_on_while_a_tick_traces() {
+        let sim = Config { walk_threads: 1, ..sim_config(Quality::Ultra) };
+        let (mut e, _out) = Engine::new(48000.0, EngineConfig { sim, tick_hz: 100.0, exact_hz: 400.0, ..Default::default() });
+        e.set_geometry(super::walker_thread::room());
+        for k in 0..32 {
+            e.add_source(SourceDesc::at([-4.5 + k as f32 * 0.28, 0.5 + (k % 4) as f32 * 0.6, 3.0]));
+        }
+        let t0 = Instant::now();
+        let walk = |e: &mut Engine| {
+            let t = t0.elapsed().as_secs_f32();
+            e.set_listener([-3.0 + 6.0 * (0.5 + 0.5 * (t * 0.7).sin()), 1.6, -2.0], 0.0, 0.0, 0.0);
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        while t0.elapsed() < Duration::from_secs(1) {
+            walk(&mut e);
+        }
+        let ((_, ticks0), (_, exacts0), t1) = (e.sim_stats(), e.exact_stats(), Instant::now());
+        let mut tick_ms = Vec::new();
+        while t1.elapsed() < Duration::from_secs(3) {
+            walk(&mut e);
+            tick_ms.push(e.sim_stats().0);
+        }
+        let secs = t1.elapsed().as_secs_f32();
+        let ((_, ticks1), (_, exacts1)) = (e.sim_stats(), e.exact_stats());
+        tick_ms.sort_by(f32::total_cmp);
+        let tick = tick_ms[tick_ms.len() / 2];
+        let exacts = (exacts1 - exacts0) as f32 / secs;
+        println!("tick p50 {tick:.1} ms, {:.0} ticks/s, {exacts:.0} exact frames/s", (ticks1 - ticks0) as f32 / secs);
+        assert!(tick > 10.0, "a tick traces longer than its 10 ms period ({tick:.1} ms)");
+        assert!(exacts > 50.0, "exact frames went on while the ticks traced ({exacts:.0}/s of 400)");
+    }
+
+    fn direct_delay(f: &omg_audio::Frame, id: omg_audio::SourceId) -> Option<f32> {
+        let b = &f.blocks.iter().find(|(s, _)| *s == id)?.1;
+        b.taps.iter().find(|t| omg_audio::tap_kind(t.key) == 0).map(|t| t.delay_s)
+    }
+
+    /// With a tick out (`tick_begin`), exact frames follow the listener
+    /// from the last tick's paths; the tick's own result comes back
+    /// solved again for where the listener is by then, not where it was
+    /// when the trace began. A source that jumps meanwhile waits, with its
+    /// ghost, for the next tick.
+    #[test]
+    fn a_tick_out_leaves_exact_frames_and_jumps_in_order() {
+        let mut sim = omg_audio::Simulation::new(sim_config(Quality::Low));
+        sim.set_geometry(super::walker_thread::room());
+        let (a, b) = (sim.add_source(SourceDesc::at([3.0, 1.5, 2.0])), sim.add_source(SourceDesc::at([-3.0, 1.5, 2.0])));
+        let mut t = 0.0;
+        let mut at = |sim: &mut omg_audio::Simulation, x: f32| {
+            t += 0.05;
+            sim.set_listener_at([x, 1.5, -1.0], 0.0, 0.0, 0.0, t);
+        };
+        at(&mut sim, -2.0);
+        sim.tick();
+        at(&mut sim, -2.0);
+        let before = sim.tick();
+        let job_from = direct_delay(&before, a).expect("a direct path");
+        let mut job = sim.tick_begin();
+        // the listener walks 1 m towards the source while the tick is out
+        at(&mut sim, -1.0);
+        let exact = sim.tick_exact().expect("an exact frame while the tick is out");
+        let walked = direct_delay(&exact, a).expect("a direct path");
+        assert!(walked < job_from - 0.5 / 343.0, "the exact frame followed the listener ({job_from} -> {walked} s)");
+        // b jumps 300 m in an instant: a teleport
+        sim.set_source_at(b, [3.0, 1.5, 300.0], true, t);
+        let exact = sim.tick_exact();
+        // its ghost isn't in a frame till a tick hands it over
+        assert!(exact.is_none_or(|f| f.blocks.iter().all(|(s, _)| *s == a || *s == b) && f.ghosts.is_empty()));
+        job.run();
+        let done = sim.tick_done(job).expect("the same world");
+        let after = direct_delay(&done, a).expect("a direct path");
+        assert!((after - walked).abs() < 1e-4, "the tick's result is solved again where the listener is now ({walked} vs {after} s)");
+        assert!(done.ghosts.is_empty(), "the jump came after the trace began");
+        assert!(done.blocks.iter().all(|(s, _)| *s == a || *s == b), "the ghost waits");
+        assert!(sim.wants_tick(), "the jump asks for the next tick");
+        let next = sim.tick();
+        assert_eq!(next.ghosts.len(), 1, "the next tick hands the jump over");
+        assert_eq!(next.ghosts[0].1, b);
+        assert!(!sim.wants_tick());
     }
 }
