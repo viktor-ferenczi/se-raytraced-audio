@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Text;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
@@ -64,6 +66,7 @@ internal sealed class Session : IDisposable
     private float master = -1;
     private TraceQuality? quality;
     private (bool, int, int)? ear;
+    private int doppler = -1;
     private readonly Diagnostics diag = LogStats ? new Diagnostics() : null;
 
     private Session(IntPtr ctx)
@@ -371,6 +374,11 @@ internal sealed class Session : IDisposable
                 config.EarMaxBoost
             );
         }
+        if (config.Doppler != doppler)
+        {
+            doppler = config.Doppler;
+            Native.ra_doppler(ctx, doppler / 100f);
+        }
 
         if (frameCounter++ % 30 == 0)
         {
@@ -401,6 +409,9 @@ internal sealed class Session : IDisposable
             frame.Direction(camera.UpVector)
         );
         Native.ra_listener(ctx, position, yaw, pitch, roll);
+        PoseTrace?.WriteLine(
+            $"{Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency:F6} {position[0]:F5} {position[1]:F5} {position[2]:F5}"
+        );
 
         var audio = MyAudio.Static;
         var gain = audio == null || audio.Mute || audio.GameSoundIsPaused ? 0f : audio.VolumeGame;
@@ -429,6 +440,17 @@ internal sealed class Session : IDisposable
             Diagnostics.Log(diag.Text());
         }
     }
+
+    /// <summary>
+    /// Each frame's listener position as sent to the engine, with the time
+    /// it was sent: the input of native/raytraced-audio/examples/doppler.rs.
+    /// </summary>
+    private static readonly StreamWriter PoseTrace = Environment.GetEnvironmentVariable(
+        "RAYTRACED_AUDIO_POSE_TRACE"
+    )
+        is { Length: > 0 } file
+        ? new StreamWriter(file) { AutoFlush = true }
+        : null;
 
     private static readonly bool LogStats =
         Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_LOG_STATS") == "1";

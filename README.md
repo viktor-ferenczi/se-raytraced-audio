@@ -110,7 +110,8 @@ loud at times. The defaults never raise the volume.
 - Asteroids and voxel caves are not part of the geometry yet, only the terrain
   under the listener on planets.
 - The game's Doppler toggle is not followed: the engine's Doppler comes from
-  motion.
+  motion, scaled by the Doppler effect slider (35 % by default; 100 % is the
+  real shift).
 - A door opening or closing, a moving subgrid or walking half the
   geometry radius rebuilds the geometry. The first trace after a rebuild takes
   about half a second, and sounds that start meanwhile are heard late.

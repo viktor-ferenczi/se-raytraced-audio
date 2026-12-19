@@ -172,5 +172,6 @@ checks that the locally built library was loaded.
 | `RAYTRACED_AUDIO_NATIVE` | file or folder of `libraytraced_audio.so`, searched first |
 | `RAYTRACED_AUDIO_NULL_OUTPUT=1` | render in real time into no device |
 | `RAYTRACED_AUDIO_CAPTURE` | append the whole output to this WAV every 500 ms |
+| `RAYTRACED_AUDIO_POSE_TRACE` | write the listener position sent each frame, with the time it was sent, to this file: the input of `native/raytraced-audio/examples/doppler.rs` |
 | `RAYTRACED_AUDIO_LOG_STATS=1` | log the statistics line every 300 frames, per-cue counters (started, taken over, heard, silent, inside the geometry), frame changes, rebuilds and the longest simulation tick |
 | `RAYTRACED_AUDIO_LOG_CUE` | with `LOG_STATS`, log every voice of the cues whose name contains this (or one of its comma-separated parts): where it started, its peak and how late it was first heard. Interface sounds that match are logged with the volume multiplier they got |

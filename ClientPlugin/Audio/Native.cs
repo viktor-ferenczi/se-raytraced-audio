@@ -172,6 +172,9 @@ internal static class Native
     public static extern void ra_ear(IntPtr ctx, uint on, float maxCutDb, float maxBoostDb);
 
     [DllImport(Lib)]
+    public static extern void ra_doppler(IntPtr ctx, float strength);
+
+    [DllImport(Lib)]
     public static extern void ra_geometry_begin(IntPtr ctx);
 
     [DllImport(Lib)]

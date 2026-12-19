@@ -24,6 +24,7 @@ public class Config : INotifyPropertyChanged
     private int tickRate = 20;
     private int geometryRadius = 60;
     private float loudness = 0.25f;
+    private int doppler = 35;
     private bool showStats;
     private bool earAdaptation = true;
     private int earMaxCut = 12;
@@ -100,6 +101,21 @@ public class Config : INotifyPropertyChanged
     {
         get => loudness;
         set => SetField(ref loudness, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Doppler effect",
+        description: "How much motion shifts the pitch. At 100 % it is real: running past a humming block bends it by a third of a semitone either way. Lower plays every sound earlier than real, echoes keeping their spacing",
+        unit: "%"
+    )]
+    public int Doppler
+    {
+        get => doppler;
+        set => SetField(ref doppler, value);
     }
 
     [Checkbox(description: "Show the tracer's statistics on the screen")]
