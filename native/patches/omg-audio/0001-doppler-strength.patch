@@ -1,14 +1,18 @@
-From add8e737be5e15b289fa3a1a5462b86d3e3464b7 Mon Sep 17 00:00:00 2001
+From 7f40f7b8b03be4287f86eb6ac754fe43740f1c57 Mon Sep 17 00:00:00 2001
 From: Viktor Ferenczi <viktor@ferenczi.eu>
-Date: Sat, 19 Dec 2026 02:26:54 +0100
+Date: Sat, 19 Dec 2026 03:37:48 +0100
 Subject: [PATCH] A host-set Doppler strength: the direct sound's delay scaled,
  echoes keep their gaps
 
+Each path keeps the lead it was traced with until it is traced again: an
+exact frame refreshes the free-field arrival but only the direct path, and
+echoes moved by every frame's lead slid between traces and jumped back at
+each, a warble at the tick rate.
 ---
- crates/omg-audio/src/mixer.rs      | 30 ++++++++++++++-
- crates/omg-dsp/src/renderer.rs     | 51 ++++++++++++++++++++++---
- crates/omg-dsp/tests/fx_doppler.rs | 61 ++++++++++++++++++++++++++++++
- 3 files changed, 135 insertions(+), 7 deletions(-)
+ crates/omg-audio/src/mixer.rs      |  30 +++++++-
+ crates/omg-dsp/src/renderer.rs     |  76 +++++++++++++++++++--
+ crates/omg-dsp/tests/fx_doppler.rs | 106 +++++++++++++++++++++++++++++
+ 3 files changed, 204 insertions(+), 8 deletions(-)
 
 diff --git a/crates/omg-audio/src/mixer.rs b/crates/omg-audio/src/mixer.rs
 index cd992ed..a561677 100644
@@ -89,10 +93,22 @@ index cd992ed..a561677 100644
      /// rendering cost).
      pub fn set_source_gain(&mut self, source: SourceId, gain: f32) {
 diff --git a/crates/omg-dsp/src/renderer.rs b/crates/omg-dsp/src/renderer.rs
-index d9eb289..2062e74 100644
+index d9eb289..02b0018 100644
 --- a/crates/omg-dsp/src/renderer.rs
 +++ b/crates/omg-dsp/src/renderer.rs
-@@ -245,19 +245,38 @@ struct TapTargets {
+@@ -137,6 +137,11 @@ struct TapState {
+     /// Its smoothers' rate (`GLIDE`, `APPEAR`, `RETARGET`): a path born or
+     /// released fades on its rate; a fade-in that landed glides again.
+     rate: u8,
++    /// The path's delay as last traced (s) and the Doppler lead it is
++    /// played with (`doppler_lead_s`): a path not traced again keeps its
++    /// lead.
++    traced_s: f32,
++    lead_s: f32,
+ }
+ 
+ impl TapState {
+@@ -245,19 +250,38 @@ struct TapTargets {
  /// broadband gain (in the SH encoding), the low and high bands over it
  /// (`Shelves`). A mid far under the others (bass through a wall) is
  /// floored 80 dB under the loudest band, so the ratios stay finite.
@@ -133,7 +149,7 @@ index d9eb289..2062e74 100644
  /// `Fdn::band_make_up` for the decays and band shape it was last asked
  /// for.
  #[derive(Default)]
-@@ -607,6 +626,8 @@ pub struct Renderer {
+@@ -607,6 +631,8 @@ pub struct Renderer {
      /// ~4% of a core per source even with every slot idle
      /// (tools/bench_sources.mjs).
      active: Vec<u16>,
@@ -142,7 +158,16 @@ index d9eb289..2062e74 100644
      /// First arrival (smoothed least tap delay, samples): the late field
      /// and the remote wet are fed the source as heard THEN, so a far
      /// source's reverb never starts before its direct sound.
-@@ -760,6 +781,7 @@ impl Renderer {
+@@ -745,6 +771,8 @@ impl Renderer {
+             active: Vec::with_capacity(MAX_TAPS),
+             taps: (0..MAX_TAPS)
+                 .map(|_| TapState {
++                    traced_s: f32::NAN,
++                    lead_s: 0.0,
+                     key: None,
+                     point: false,
+                     base_dir: [1.0, 0.0, 0.0],
+@@ -760,6 +788,7 @@ impl Renderer {
                  })
                  .collect(),
              grid,
@@ -150,7 +175,7 @@ index d9eb289..2062e74 100644
              onset: PathDelay::new(1.0),
              dense: crate::dense::DenseConv::new(),
              dense_at: f64::NAN,
-@@ -933,6 +955,22 @@ impl Renderer {
+@@ -933,6 +962,25 @@ impl Renderer {
          self.point_budget = n;
      }
  
@@ -162,6 +187,9 @@ index d9eb289..2062e74 100644
 +        let s = strength.clamp(0.0, 1.0);
 +        if s != self.doppler {
 +            self.doppler = s;
++            for t in &mut self.taps {
++                t.traced_s = f32::NAN;
++            }
 +            self.invalidate_params();
 +        }
 +    }
@@ -173,7 +201,7 @@ index d9eb289..2062e74 100644
      /// Set the per-source cap on incoming taps. Takes effect on the next
      /// ParamBlock; taps that fall out release with the normal slot fade,
      /// so lowering it mid-play is click-free.
-@@ -1088,12 +1126,14 @@ impl Renderer {
+@@ -1088,14 +1136,25 @@ impl Renderer {
              point_keys.extend(top.iter().take(self.point_budget).map(|(_, k)| *k));
          }
  
@@ -185,11 +213,32 @@ index d9eb289..2062e74 100644
          let mut born: Vec<(&omg_core::params::Tap, bool)> = Vec::new();
          for t in incoming {
 -            let tg = targets_of(t, self.sample_rate);
-+            let tg = targets_of(t, lead_s, self.sample_rate);
-             let want_point = self.grid.is_some() && point_keys.contains(&t.key);
+-            let want_point = self.grid.is_some() && point_keys.contains(&t.key);
              let existing = self.taps.iter().position(|s| s.key == Some(t.key));
++            // A path this block did not trace again (an exact frame
++            // refreshes the direct sound only) keeps its lead: it stands
++            // still until its next trace, as it does at full strength.
++            // Moved by each frame's lead instead, it slid between traces
++            // and jumped back at each: a warble at the tick rate.
++            let lead_t = match existing {
++                Some(i) if self.taps[i].traced_s == t.delay_s => self.taps[i].lead_s,
++                _ => lead_s,
++            };
++            let tg = targets_of(t, lead_t, self.sample_rate);
++            let want_point = self.grid.is_some() && point_keys.contains(&t.key);
  
-@@ -1148,7 +1188,7 @@ impl Renderer {
+             match existing {
+                 Some(i)
+@@ -1107,6 +1166,8 @@ impl Renderer {
+                     moved.push(i);
+                     let slot = &mut self.taps[i];
+                     slot.base_dir = t.dir;
++                    slot.traced_s = t.delay_s;
++                    slot.lead_s = lead_t;
+                     if self.first_params {
+                         slot.delay.snap(tg.delay);
+                         slot.g_low.snap(tg.g_low);
+@@ -1148,7 +1209,7 @@ impl Renderer {
              .map(|&i| self.taps[i].delay)
              .min_by(|a, b| a.target_val().total_cmp(&b.target_val()));
          for (t, crossfade) in born {
@@ -198,7 +247,16 @@ index d9eb289..2062e74 100644
              let want_point = self.grid.is_some() && point_keys.contains(&t.key);
              if let Some(j) = self.taps.iter().position(|s| s.free()) {
                  if !self.active.contains(&(j as u16)) {
-@@ -1198,7 +1238,8 @@ impl Renderer {
+@@ -1159,6 +1220,8 @@ impl Renderer {
+                 slot.key = Some(t.key);
+                 slot.point = want_point;
+                 slot.base_dir = t.dir;
++                slot.traced_s = t.delay_s;
++                slot.lead_s = lead_s;
+                 match &like {
+                     Some(l) if !self.first_params => slot.delay.join(tg.delay, l),
+                     _ => slot.delay.snap(tg.delay),
+@@ -1198,7 +1261,8 @@ impl Renderer {
              Some(pb.onset_s as f64 * self.sample_rate as f64)
          } else {
              pb.taps.iter().map(|t| t.delay_s as f64 * self.sample_rate as f64).reduce(f64::min)
@@ -209,10 +267,10 @@ index d9eb289..2062e74 100644
              if self.first_params || (self.onset.target_val() - first).abs() >= thresh {
                  self.onset.snap(first);
 diff --git a/crates/omg-dsp/tests/fx_doppler.rs b/crates/omg-dsp/tests/fx_doppler.rs
-index 64e598e..02f1d13 100644
+index 64e598e..96b59f4 100644
 --- a/crates/omg-dsp/tests/fx_doppler.rs
 +++ b/crates/omg-dsp/tests/fx_doppler.rs
-@@ -335,3 +335,64 @@ fn reflections_born_mid_motion_stay_in_step() {
+@@ -335,3 +335,109 @@ fn reflections_born_mid_motion_stay_in_step() {
          assert!(w_jit < limit, "v={v}: jittered updates wobble {:.2} % (limit {:.2} %)", w_jit * 100.0, limit * 100.0);
      }
  }
@@ -276,6 +334,51 @@ index 64e598e..02f1d13 100644
 +    pb.onset_s = 0.18;
 +    assert!((doppler_lead_s(&pb, 0.5) - 0.09).abs() < 1e-6, "the free-field arrival when known");
 +    assert!((doppler_lead_s(&pb, -1.0) - 0.18).abs() < 1e-6, "clamped at 0");
++}
++
++/// Walking away at 3 m/s with the engine's update pattern: the free-field
++/// arrival (`onset_s`) is refreshed every exact frame (120 Hz) while an
++/// echo is traced again only every full tick (20 Hz). Below full
++/// strength the echo keeps the lead it was traced with until its next
++/// trace, so its pitch spread shrinks with the strength like its shift.
++/// Moved by every frame's lead instead, it slid between traces and jumped
++/// back at each: as much warble at 35 % as at full strength.
++#[test]
++fn doppler_lead_adds_no_warble_between_traces() {
++    let v = 3.0f32 / C;
++    let onset = |t: f32| 0.02 + v * t;
++    let echo = |t: f32| 0.045 + 0.9 * v * t;
++    let flutter = |s: f32| {
++        let mut r = Renderer::new(SR);
++        r.set_doppler(s);
++        let mut traced = echo(0.0);
++        let mut y = Vec::with_capacity(96_000);
++        for k in 0..96_000 {
++            if k % 400 == 0 {
++                let t = k as f32 / SR;
++                if k % 2400 == 0 {
++                    traced = echo(t);
++                }
++                let pb = ParamBlock {
++                    taps: vec![Tap { key: 8, delay_s: traced, dir: [1.0, 0.0, 0.0], gains: [1.0; 3] }],
++                    onset_s: onset(t),
++                    version: 1 + k as u64 / 400,
++                    ..Default::default()
++                };
++                // each frame traced 400 samples after the previous one
++                r.set_params_after(&pb, (k > 0).then_some(400.0));
++            }
++            let mut bus = [0.0f32; NCH];
++            r.process(sine_at(F0, k), &mut bus);
++            y.push(bus[0]);
++        }
++        // pitch every 10 ms over the last second, spread around its mean
++        let f: Vec<f32> = y[48_000..].chunks(480).map(zc_freq).collect();
++        let mean = f.iter().sum::<f32>() / f.len() as f32;
++        (f.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / f.len() as f32).sqrt()
++    };
++    let (full, part) = (flutter(1.0), flutter(0.35));
++    assert!(part < 0.5 * full, "pitch spread at 35 % {part:.3} Hz, at full strength {full:.3} Hz");
 +}
 -- 
 2.43.0
