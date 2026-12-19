@@ -1,6 +1,6 @@
-"""In-game smoke test of Raytraced Audio on Linux.
+"""In-game smoke test of Raytraced Audio (Linux, or the Windows build under Proton).
 
-Starts an isolated headless Pulsar client (slot from testing/parallel-test-work),
+Starts an isolated Pulsar client, headless on Linux (slot from testing/parallel-test-work),
 loads a world whose station hums with block sounds, lets the plugin render into
 the void with a WAV capture, then checks the game log and the capture. Prints PASS/FAIL.
 
@@ -17,6 +17,9 @@ Options (environment):
     RIG_SE_REMOTE=folder           the se-remote client to use instead of ~/.claude/skills/se-remote
     RIG_PROTON=1                   run Pulsar Legacy (Windows) under Proton instead of
                                    Pulsar Interim, see "Under Proton" in README.md
+    RIG_PROTON_DIR, RIG_PROTON_PREFIX  Proton's folder and the prefix (STEAM_COMPAT_DATA_PATH)
+    RIG_DISPLAY=:1                 the X display the game runs on under Proton
+    RIG_BIN64                      the game's Bin64, for a Pulsar that doesn't know it
 
 Run from the workspace root (~/ws/se):
 
@@ -58,7 +61,16 @@ CLIENT = Path(
         PULSAR_WIN if PROTON else Path.home() / f".se-test/{SLOT_TASK}-c0",
     )
 )
-DATA = Path(os.environ.get("RIG_DATA", f"{CLIENT}-data"))
+DATA = Path(
+    os.environ.get(
+        "RIG_DATA",
+        (
+            Path.home() / f".se-test/{SLOT_TASK}-c0-data"
+            if PROTON and "RIG_CLIENT" not in os.environ
+            else f"{CLIENT}-data"
+        ),
+    )
+)
 WORLD_NAME = os.environ.get("RIG_WORLD", "RemoteAPITestEarthPlanet")
 WORLDS = Path.home() / ".config/SpaceEngineers/Saves/1234567892"
 REALISTIC = os.environ.get("RIG_REALISTIC") == "1"

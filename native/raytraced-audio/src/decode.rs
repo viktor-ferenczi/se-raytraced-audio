@@ -46,12 +46,8 @@ pub fn adpcm(data: &[u8], channels: usize, block_align: usize) -> Result<Vec<f32
             s2[c] = word(5 * channels + 2 * c);
         }
         // the header holds the first two samples, the older one first
-        for c in 0..channels {
-            out.push(s2[c] as f32 / 32768.0);
-        }
-        for c in 0..channels {
-            out.push(s1[c] as f32 / 32768.0);
-        }
+        out.extend(s2[..channels].iter().map(|&s| s as f32 / 32768.0));
+        out.extend(s1[..channels].iter().map(|&s| s as f32 / 32768.0));
         // then nibbles, high one first, the channels taking turns
         let mut c = 0;
         for &byte in &block[header..] {

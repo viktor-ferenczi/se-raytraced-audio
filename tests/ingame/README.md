@@ -294,7 +294,7 @@ checks that the locally built library was loaded.
 
 | Variable | Effect |
 |---|---|
-| `RAYTRACED_AUDIO_NATIVE` | file or folder of `libraytraced_audio.so`, searched first |
+| `RAYTRACED_AUDIO_NATIVE` | file or folder of `libraytraced_audio.so` (`raytraced_audio.dll` on Windows), searched first |
 | `RAYTRACED_AUDIO_NULL_OUTPUT=1` | render in real time into no device |
 | `RAYTRACED_AUDIO_CAPTURE` | append the whole output to this WAV every 500 ms |
 | `RAYTRACED_AUDIO_POSE_TRACE` | write the listener position sent each frame, with the time it was sent, to this file: the input of `native/raytraced-audio/examples/doppler.rs` |
