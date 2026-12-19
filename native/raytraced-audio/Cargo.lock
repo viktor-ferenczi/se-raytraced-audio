@@ -489,6 +489,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "omg-audio",
+ "windows",
 ]
 
 [[package]]

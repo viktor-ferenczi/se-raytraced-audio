@@ -19,9 +19,7 @@
     <!-- Optional plugin description. If omitted, this will be the same as the Tooltip. 1000 characters max. -->
     <Description>Renders the game's 3D sounds with omg-audio, a real-time path-traced sound engine: rays from the listener find how sound gets from each source to your ears, through doorways, around corners and muffled through walls, with the reverb of the room you are in. Output is binaural, so use headphones.
 
-        The game's sound mode is honored: realistic mode keeps its vacuum and contact rules, only sound carried by air is traced.
-
-        Linux only for now.</Description>
+        The game's sound mode is honored: realistic mode keeps its vacuum and contact rules, only sound carried by air is traced.</Description>
 
     <!-- Only source code in the Directory entries listed in SourceDirectories is compiled. Exclude any test projects or similar. -->
     <SourceDirectories>
@@ -40,9 +38,9 @@
     </DependencyIds> 
     -->
 
-    <Runtimes>CoreCLR</Runtimes>
+    <Runtimes>CLR;CoreCLR;Mono</Runtimes>
 
-    <Platforms>Linux</Platforms>
+    <Platforms>Windows;Linux;Proton</Platforms>
 
     <!-- Optional tag that specifies whether the plugin is hidden. Hidden plugins only appear when they are enabled or searched for in the search box.
     <Hidden>true</Hidden>

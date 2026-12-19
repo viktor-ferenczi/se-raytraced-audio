@@ -8,7 +8,9 @@ sound engine. Rays leave the listener, find how each sound gets to your ears
 (straight, bounced off the hull, around a corner, through a wall or a closed
 door) and the result is rendered binaurally. Use headphones.
 
-Linux only for now (Pulsar Interim, .NET 10). The Windows build is planned.
+Runs on Linux (Pulsar Interim, .NET 10) and on Windows (Pulsar Legacy, .NET
+Framework 4.8, or Pulsar Interim). Under Proton, Pulsar Legacy loads the Windows
+library.
 
 ## How it works
 
@@ -35,7 +37,12 @@ Linux only for now (Pulsar Interim, .NET 10). The Windows build is planned.
   leaves of the nearest doors are tracked.
 - The native library (`native/raytraced-audio`, Rust) wraps omg-audio behind a C
   ABI, runs its simulation thread and plays the binaural mix on an output stream
-  of its own (cpal). The game volume, mute and pause apply to it.
+  of its own (cpal: ALSA on Linux, WASAPI on Windows). The game volume, mute and
+  pause apply to it.
+- On Linux linux-compat hands every sound to XAudio2 as PCM. On Windows the
+  game keeps its `.xwm` sounds compressed, MS ADPCM (the tool, reactor and rotor
+  loops among them) or xWMA (impacts, missiles, small doors). The native library
+  decodes them: ADPCM itself, xWMA with the WMA decoder of Media Foundation.
 - The engine uses omg-audio's parametric late reverb (its v6 to v6.3 flags)
   instead of the default averaged one, so the sound settles in a few hundredths
   of a second after you step into another room, not in half a second.
@@ -132,7 +139,10 @@ loud at times. The defaults never raise the volume.
 ## Building
 
 Prerequisites: the [Rust toolchain](https://rustup.rs), the .NET 10 SDK, Python
-3.12, and on Linux the ALSA headers (`libasound2-dev`).
+3.12, on Linux the ALSA headers (`libasound2-dev`) and on Windows the MSVC build
+tools (Visual Studio's "Desktop development with C++"). On Windows `dotnet build`
+builds the plugin for .NET Framework 4.8 (Pulsar Legacy) and .NET 10 (Pulsar
+Interim), and cargo builds `raytraced_audio.dll`.
 
 ```bash
 git clone --recursive https://github.com/viktor-ferenczi/se-raytraced-audio.git
@@ -143,7 +153,7 @@ dotnet build -c Release
 
 `dotnet build` applies the patches in `native/patches/omg-audio` to the
 submodule's working tree, runs `cargo build --release` in `native/raytraced-audio` and
-copies `libraytraced_audio.so` next to the plugin (pass `-p:BuildNative=false`
+copies `libraytraced_audio.so` (`raytraced_audio.dll` on Windows) next to the plugin (pass `-p:BuildNative=false`
 to skip cargo). With `Pulsar` set in `Directory.Build.props.user` the build is
 deployed to Pulsar's `Local` folder.
 
@@ -162,10 +172,12 @@ loaded from.
 
 Players get the native library from a GitHub release, not from a build on their
 machine. Pushing a tag named `native-<version>` runs
-[native-release.yml](.github/workflows/native-release.yml): it builds
+[native-release.yml](.github/workflows/native-release.yml): it builds and tests
 `native/raytraced-audio` on Ubuntu 22.04 (glibc 2.35, so it runs on every
-distribution .NET 10 supports) and attaches `libraytraced_audio.so` and its
-SHA-256 to a release. A tag with a suffix, like `native-0.1.0-test.1`, makes a
+distribution .NET 10 supports) and on Windows (MSVC, with the C runtime linked
+in), and attaches `libraytraced_audio.so`, `raytraced_audio.dll` and their
+SHA-256 to a release. A pull request that changes `native/` runs the same
+builds and tests without a release. A tag with a suffix, like `native-0.1.0-test.1`, makes a
 pre-release.
 
 ```bash
@@ -173,7 +185,9 @@ git tag native-0.1.0
 git push origin native-0.1.0
 ```
 
-The release notes list the `<Asset>` line for the hub manifest.
+The release notes list the `<Asset>` lines for the hub manifest, one per
+platform. The DLL's line lists `Windows;Proton`: under Proton, Pulsar reports
+the platform as Proton.
 [hub/RaytracedAudio.xml](hub/RaytracedAudio.xml) is the manifest to register on
 PluginHub: the repository's `RaytracedAudio.xml` is for DevFolder use, while
 the hub copy has the release asset in place of the local `AssetFolder`. Pulsar
@@ -186,6 +200,26 @@ The download works without a GitHub token only while the repository is public.
 
 Native tests: `cargo test --release` in `native/raytraced-audio`. In-game smoke
 test: [tests/ingame/README.md](tests/ingame/README.md).
+
+The Windows build can be tested from Linux under wine, with
+[MinGW-w64](https://www.mingw-w64.org) for the `x86_64-pc-windows-gnu` target:
+
+```bash
+cd native/raytraced-audio
+CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine cargo test --release --target x86_64-pc-windows-gnu
+cd ../..
+tests/geometry/wine.sh    # the offline geometry tests as a Windows program
+```
+
+The ignored `game_waves_match_ffmpeg` test decodes every `.xwm` sound of the game
+and compares it with FFmpeg's decode (`tests/decode-reference.sh` writes those):
+
+```bash
+native/raytraced-audio/tests/decode-reference.sh <game>/Content/Audio /tmp/ffref
+RA_GAME_AUDIO='Z:<game>\Content\Audio' RA_FFMPEG_DECODED='Z:\tmp\ffref' \
+  CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine \
+  cargo test --release --target x86_64-pc-windows-gnu game_waves -- --ignored --nocapture
+```
 
 ## License
 

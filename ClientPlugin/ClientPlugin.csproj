@@ -244,6 +244,14 @@
   <ItemGroup>
     <PackageReference Include="Lib.Harmony" Version="2.4.2" />
     <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <!-- Lets the .NET Framework build compile anywhere, as a check on Linux:
+         dotnet build ClientPlugin -p:TargetFramework=net48 -p:BuildNative=false -->
+    <PackageReference
+      Include="Microsoft.NETFramework.ReferenceAssemblies"
+      Version="1.0.3"
+      PrivateAssets="all"
+      Condition="'$(TargetFramework)' == 'net48'"
+    />
     <!-- Uncomment to enable publicizer support  
     <PackageReference Include="Krafs.Publicizer" Version="2.3.0">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
