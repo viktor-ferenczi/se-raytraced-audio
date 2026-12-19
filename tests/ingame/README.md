@@ -136,7 +136,7 @@ cargo test --release ear_levels -- --ignored --nocapture
 
 ## One-time setup
 
-1. `cargo build --release` in `native/raytraced-audio`.
+1. `dotnet build -c Release`, which patches omg-audio and builds the native library.
 2. Make a Pulsar instance: `testing/pulsar-dev-instances/new-pulsar-instance.sh ~/.se-test/raytraced-audio-c0`.
 3. In its `Legacy/Sources/sources.xml` register this repository as a
    `<LocalPlugin>` (`<File>RaytracedAudio.xml</File>`). Its

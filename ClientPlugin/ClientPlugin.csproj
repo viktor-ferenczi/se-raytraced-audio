@@ -275,6 +275,35 @@
     <NativePath>$(NativeDir)$(PathSeparator)target$(PathSeparator)release$(PathSeparator)$(NativeFile)</NativePath>
   </PropertyGroup>
 
+  <!-- omg-audio changes that upstream doesn't have yet, applied to the submodule's
+       working tree unless they are applied already. One batch per patch file. -->
+  <ItemGroup>
+    <OmgAudioPatch Include="$(RepoRoot)native/patches/omg-audio/*.patch" />
+  </ItemGroup>
+
+  <Target
+    Name="PatchOmgAudio"
+    BeforeTargets="BuildNativeEngine"
+    Outputs="%(OmgAudioPatch.Identity)"
+    Condition="'$(BuildNative)' == 'true' And '$(TargetFramework)' != '' And '@(OmgAudioPatch)' != ''"
+  >
+    <Exec
+      Command="git apply --reverse --check &quot;%(OmgAudioPatch.FullPath)&quot;"
+      WorkingDirectory="$(RepoRoot)native$(PathSeparator)omg-audio"
+      IgnoreExitCode="true"
+      IgnoreStandardErrorWarningFormat="true"
+      StandardErrorImportance="low"
+      StandardOutputImportance="low"
+    >
+      <Output TaskParameter="ExitCode" PropertyName="OmgAudioPatchMissing" />
+    </Exec>
+    <Exec
+      Command="git apply &quot;%(OmgAudioPatch.FullPath)&quot;"
+      WorkingDirectory="$(RepoRoot)native$(PathSeparator)omg-audio"
+      Condition="'$(OmgAudioPatchMissing)' != '0'"
+    />
+  </Target>
+
   <Target
     Name="BuildNativeEngine"
     BeforeTargets="PrepareForBuild"
