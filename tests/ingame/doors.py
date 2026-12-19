@@ -18,7 +18,9 @@ Passes when, for both door types, the level falls as the door closes (no
 step more than 0.5 dB louder than the one before: the measurement's noise),
 the shut door is at least 10 dB under the open one, a partly open door sounds
 between the two (a step at least 1.5 dB under open and 3 dB over shut), and
-the moving doors rebuilt nothing. The gaps open where the direct path runs
+the moving doors rebuilt nothing, and the plugin was never disabled by an
+error (the first room has a parachute hatch on its ceiling: a MyDoorBase that
+is no IMyDoor, which used to throw on the first frame). The gaps open where the direct path runs
 (a sliding door parts in the middle, a hangar door rises from the floor), so
 the first steps of closing change the level little.
 
@@ -99,6 +101,8 @@ def blueprint() -> str:
                     if shell and (x, y, z) not in door:
                         blocks.append(block("LargeBlockArmorBlock", (x, y, z)))
         blocks.append(door_block(kind, (x0 + 2, 1, FRONT), ratio))
+        if i == 0:
+            blocks.append(block("LgParachute", (x0 + 2, 3, 2), kind="Parachute"))
         blocks.append(
             block(
                 "LargeBlockSoundBlock",
@@ -337,6 +341,8 @@ def main() -> int:
             failures.append(f"{name}: {m['rebuilds']} rebuilds while the door moved")
     if len(motion) != 2:
         failures.append("the moving doors were not measured")
+    if "RaytracedAudio: disabled after an error" in log_text(started):
+        failures.append("the plugin was disabled by an error (see the game log)")
     (DATA / f"doors-{LABEL}.json").write_text(
         json.dumps(
             {

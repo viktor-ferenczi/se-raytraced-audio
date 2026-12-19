@@ -164,6 +164,9 @@ internal sealed class Doors
                 continue;
             foreach (var door in grid.GetFatBlocks<MyDoorBase>())
             {
+                // a parachute hatch is a MyDoorBase too, but no IMyDoor
+                if (door is not IMyDoor)
+                    continue;
                 var at = Vector3D.Transform(Center(door), grid.PositionComp.WorldMatrixRef);
                 var d = Vector3D.Distance(at, listener);
                 if (d <= radius && !door.Closed)
