@@ -12,12 +12,15 @@ using VRageMath;
 namespace ClientPlugin.Audio;
 
 /// <summary>
-/// Builds the acoustic geometry around the listener: grid blocks merged
-/// into boxes per material, plus a terrain heightfield under the listener
-/// in natural gravity. Rebuilds only when something it is made of changed.
+/// Builds the acoustic geometry around the listener: grid blocks that fill
+/// their cells merged into boxes per material, the convex pieces of the
+/// others (slopes, half blocks, windows, panels), plus a terrain heightfield
+/// under the listener in natural gravity. Rebuilds only when something it
+/// is made of changed.
 /// </summary>
 internal sealed class GeometryBuilder
 {
+    // Boxes and convex pieces together
     private const int MaxBoxes = 6000;
     private const int TerrainSteps = 12;
 
@@ -68,12 +71,15 @@ internal sealed class GeometryBuilder
         AcousticMaterial,
         (List<float> vertices, List<uint> indices)
     > meshes = new();
-    private readonly Dictionary<MyCubeGrid, HashSet<Vector3I>> solid = new();
+
+    // Per grid the occupied cells: null for a full cell, else the pieces in it (grid coordinates)
+    private readonly Dictionary<MyCubeGrid, Dictionary<Vector3I, List<ConvexHull>>> solid = new();
     private long lastSignature;
     private int frameVersion = -1;
     private Vector3 builtAt;
 
     public int Boxes { get; private set; }
+    public int Shapes { get; private set; }
     public string Reason { get; private set; } = "";
     public int TerrainTriangles { get; private set; }
 
@@ -111,6 +117,7 @@ internal sealed class GeometryBuilder
             m.indices.Clear();
         }
         Boxes = 0;
+        Shapes = 0;
         solid.Clear();
         foreach (var e in entities)
         {
@@ -138,18 +145,24 @@ internal sealed class GeometryBuilder
         return true;
     }
 
-    /// <summary>Is this world point inside a cell of the last built geometry?</summary>
+    /// <summary>Is this world point inside the last built geometry?</summary>
     public bool Inside(Vector3D world)
     {
         foreach (var kv in solid)
         {
             if (kv.Key.Closed)
                 continue;
-            var local =
-                Vector3D.Transform(world, kv.Key.PositionComp.WorldMatrixNormalizedInv)
-                / kv.Key.GridSize;
-            if (kv.Value.Contains(Vector3I.Round(local)))
+            var local = (Vector3)
+                Vector3D.Transform(world, kv.Key.PositionComp.WorldMatrixNormalizedInv);
+            if (!kv.Value.TryGetValue(Vector3I.Round(local / kv.Key.GridSize), out var pieces))
+                continue;
+            if (pieces == null)
                 return true;
+            foreach (var piece in pieces)
+            {
+                if (piece.Contains(local))
+                    return true;
+            }
         }
         return false;
     }
@@ -225,6 +238,8 @@ internal sealed class GeometryBuilder
             grid.PositionComp.WorldMatrixNormalizedInv
         );
         var cellRadius = sphere.Radius / size + 1;
+        var occupied = solid[grid] = new Dictionary<Vector3I, List<ConvexHull>>();
+        var toWorld = grid.PositionComp.WorldMatrixRef;
 
         foreach (var block in grid.GetBlocks())
         {
@@ -234,17 +249,30 @@ internal sealed class GeometryBuilder
             var material = Classify(block);
             if (material == null)
                 continue;
+            // A closed door fills its doorway
+            var pieces = block.FatBlock is IMyDoor ? null : BlockShapes.Of(block, size);
             for (var x = block.Min.X; x <= block.Max.X; x++)
             for (var y = block.Min.Y; y <= block.Max.Y; y++)
             for (var z = block.Min.Z; z <= block.Max.Z; z++)
-                cells[new Vector3I(x, y, z)] = material.Value;
+            {
+                var cell = new Vector3I(x, y, z);
+                occupied[cell] = pieces;
+                if (pieces == null)
+                    cells[cell] = material.Value;
+            }
+            if (pieces == null)
+                continue;
+            foreach (var piece in pieces)
+            {
+                if (Boxes + Shapes >= MaxBoxes)
+                    return;
+                AddHull(frame, toWorld, piece, material.Value);
+            }
         }
 
-        solid[grid] = new HashSet<Vector3I>(cells.Keys);
-        var toWorld = grid.PositionComp.WorldMatrixRef;
         foreach (var kv in cells)
         {
-            if (Boxes >= MaxBoxes)
+            if (Boxes + Shapes >= MaxBoxes)
                 return;
             if (used.Contains(kv.Key))
                 continue;
@@ -320,6 +348,26 @@ internal sealed class GeometryBuilder
         foreach (var t in BoxTriangles)
             indices.Add(first + (uint)t);
         Boxes++;
+    }
+
+    private void AddHull(
+        AcousticFrame frame,
+        MatrixD toWorld,
+        ConvexHull hull,
+        AcousticMaterial material
+    )
+    {
+        var (vertices, indices) = Mesh(material);
+        var first = (uint)(vertices.Count / 3);
+        var v = new float[3];
+        foreach (var corner in hull.Vertices)
+        {
+            AcousticFrame.ToEngine(frame.Point(Vector3D.Transform(corner, toWorld)), v);
+            vertices.AddRange(v);
+        }
+        foreach (var t in hull.Triangles)
+            indices.Add(first + (uint)t);
+        Shapes++;
     }
 
     /// <summary>A heightfield of the voxel surface under the listener, found by rays along gravity.</summary>

@@ -43,6 +43,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="GeometryTests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Reference Include="DirectShowLib, Version=2.1.0.1599, Culture=neutral, PublicKeyToken=null">
       <HintPath>$(Bin64Dir)DirectShowLib.dll</HintPath>
       <Private>False</Private>

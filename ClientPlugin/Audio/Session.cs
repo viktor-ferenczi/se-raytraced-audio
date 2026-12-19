@@ -394,7 +394,7 @@ internal sealed class Session : IDisposable
             {
                 diag.Rebuilds++;
                 Diagnostics.Log(
-                    $"geometry rebuilt at frame {frameCounter}: {geometry.Boxes} boxes, {geometry.Reason}"
+                    $"geometry rebuilt at frame {frameCounter}: {geometry.Boxes} boxes, {geometry.Shapes} shapes, {geometry.Reason}"
                 );
             }
         }
@@ -552,7 +552,7 @@ internal sealed class Session : IDisposable
                 if (GameAudio.NativeVolume(v.Game) > 0f)
                     audible++;
         }
-        return $"Raytraced Audio: {count} voices ({audible} audible in XAudio2), {clips.Count} clips, {geometry.Boxes} boxes, {geometry.TerrainTriangles} terrain tris\n"
+        return $"Raytraced Audio: {count} voices ({audible} audible in XAudio2), {clips.Count} clips, {geometry.Boxes} boxes, {geometry.Shapes} shapes, {geometry.TerrainTriangles} terrain tris\n"
             + $"tick {stats[0]:0.0} ms ({stats[1]:0} ticks), output load {stats[2] * 100:0}%, mixer rendering {stats[3]:0}, frame {(frame.Grid?.DisplayName ?? "world")}";
     }
 }
