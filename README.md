@@ -24,13 +24,15 @@ Linux only for now (Pulsar Interim, .NET 10). The Windows build is planned.
   the shape of their collision model, so standing in the free part of such a
   block's cube is not standing inside a wall. It is
   anchored to the grid you are on, so a flying ship's interior stays still in it.
-- Doors are not part of that geometry: each door near you is a box in its
-  doorway that moves without a rebuild (an omg-audio object with the doorway as
-  its aperture). The box covers as much of the doorway as the door is closed,
-  so a door muffles by how far it is open, every tick as it moves. A door on a
-  grid turned off the axes of the grid you are on (the engine's boxes are
-  axis-aligned) stays in the geometry as before: a box while closed, nothing
-  otherwise. The 64 doors nearest to you are tracked.
+- Doors are not part of that geometry: each leaf of a door near you is a box
+  in the doorway that moves without a rebuild (an omg-audio object with its
+  part of the doorway as its aperture). The leaves cover as much of the
+  doorway as the door is closed, a sliding door's two leaves parting in the
+  middle and a hangar door rising from the bottom, so a door muffles by how
+  far it is open, every tick as it moves. A door on a grid turned off the
+  axes of the grid you are on (the engine's boxes are axis-aligned) stays in
+  the geometry as before: a box while closed, nothing otherwise. Up to 64
+  leaves of the nearest doors are tracked.
 - The native library (`native/raytraced-audio`, Rust) wraps omg-audio behind a C
   ABI, runs its simulation thread and plays the binaural mix on an output stream
   of its own (cpal). The game volume, mute and pause apply to it.

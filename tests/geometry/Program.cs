@@ -24,7 +24,7 @@ using VRageMath;
 // 3. The native engine renders a source to an ear in that free part about as
 //    loud as with no block at all, while the whole-cell box of before cuts it.
 // 4. Doors (SE-2875): in all 24 orientations the doorway is thin across the
-//    block's Z and the leaf covers the closed part of it, from the right end;
+//    block's Z and the leaves cover the closed part of it, from the right ends;
 //    a door off the frame's axes is refused. Through the native objects, a
 //    source in the next room falls in level as the door closes.
 
@@ -186,9 +186,11 @@ internal static class Program
 
     private static void DoorBoxes()
     {
-        Console.WriteLine("Door boxes, all 24 orientations, both motions, open 0 to 1:");
+        Console.WriteLine("Door leaves, all 24 orientations, both motions, open 0 to 1:");
         var half = new Vector3(2.5f, 1.25f, 1.25f);
         var at = new Vector3(3, -2, 7);
+        var apertures = new BoundingBox[2];
+        var leaves = new BoundingBox[2];
         var checks = 0;
         foreach (var o in Orientations())
         {
@@ -201,47 +203,54 @@ internal static class Program
             foreach (var r in new[] { 0f, 0.25f, 0.5f, 0.9f, 1f })
             {
                 var what = $"{o} {motion} open {r}";
-                Check(
-                    Doors.Boxes(half, motion, r, m, out var aperture, out var leaf),
-                    $"{what}: aligned"
-                );
-                var size = aperture.Size;
-                // Thin across the block's Z, the door's whole face across X and Y
-                Check(
-                    Math.Abs(Vector3.Dot(size, Abs(back)) - Doors.Thickness) < 1e-4f,
-                    $"{what}: doorway {size} thin across Z"
-                );
+                var n = Doors.Boxes(half, motion, r, m, apertures, leaves);
+                Check(n == Doors.LeafCount(motion), $"{what}: aligned, {n} leaves");
+                var doorway = apertures[0];
+                var covered = 0f;
+                for (var i = 0; i < n; i++)
+                {
+                    var (aperture, leaf) = (apertures[i], leaves[i]);
+                    doorway = BoundingBox.CreateMerged(doorway, aperture);
+                    Check(
+                        Math.Abs(Vector3.Dot(aperture.Size, Abs(back)) - Doors.Thickness) < 1e-4f,
+                        $"{what}: leaf {i}'s doorway {aperture.Size} thin across Z"
+                    );
+                    Check(
+                        aperture.Contains(leaf) == ContainmentType.Contains,
+                        $"{what}: leaf {i} in its part of the doorway"
+                    );
+                    covered += leaf.Volume();
+                    if (r == 1)
+                        continue;
+                    // Where each leaf stays: sideways the outer ends, upward the top
+                    var (axis, center) =
+                        motion == DoorMotion.Upward
+                            ? (up, half.Y * r)
+                            : (right, (i == 0 ? -1 : 1) * half.X * (1 + r) / 2);
+                    Check(
+                        Math.Abs(Vector3.Dot(leaf.Center - at, axis) - center) < 1e-3f,
+                        $"{what}: leaf {i} at {Vector3.Dot(leaf.Center - at, axis)}, expected {center}"
+                    );
+                }
+                // Together the doorway is the block's face, the leaves cover the closed share of it
+                var size = doorway.Size;
                 Check(
                     Math.Abs(Vector3.Dot(size, Abs(right)) - 2 * half.X) < 1e-4f
                         && Math.Abs(Vector3.Dot(size, Abs(up)) - 2 * half.Y) < 1e-4f,
                     $"{what}: doorway {size} spans the block's face"
                 );
                 Check(
-                    Vector3.Distance(aperture.Center, at) < 1e-4f,
+                    Vector3.Distance(doorway.Center, at) < 1e-4f,
                     $"{what}: doorway at the block"
                 );
-                Check(
-                    aperture.Contains(leaf) == ContainmentType.Contains,
-                    $"{what}: leaf in the doorway"
-                );
-                // The covered share of the doorway, and where it stays
-                var share = leaf.Volume() / aperture.Volume();
-                Check(Math.Abs(share - (1 - r)) < 1e-3f, $"{what}: leaf covers {share}");
-                var keeps = motion == DoorMotion.Upward ? up : right;
-                if (r < 1)
-                    Check(
-                        Math.Abs(
-                            Vector3.Dot(leaf.Center - aperture.Center, keeps)
-                                - (motion == DoorMotion.Upward ? half.Y : half.X) * r
-                        ) < 1e-3f,
-                        $"{what}: leaf keeps the {(motion == DoorMotion.Upward ? "top" : "+X end")}"
-                    );
+                var share = covered / doorway.Volume();
+                Check(Math.Abs(share - (1 - r)) < 1e-3f, $"{what}: leaves cover {share}");
                 checks++;
             }
         }
         var tilted = (MatrixD)(Matrix.CreateRotationY(0.1f) * Matrix.CreateTranslation(at));
         Check(
-            !Doors.Boxes(half, DoorMotion.Sideways, 0, tilted, out _, out _),
+            Doors.Boxes(half, DoorMotion.Sideways, 0, tilted, apertures, leaves) == 0,
             "a door turned 6 degrees off the frame's axes is refused"
         );
         Console.WriteLine($"  {checks} placements checked");
@@ -285,6 +294,8 @@ internal static class Program
         var source = new Vector3(-5, 1.5f, 2);
         var min = new float[3];
         var max = new float[3];
+        var apertures = new BoundingBox[2];
+        var leaves = new BoundingBox[2];
 
         float Through(float open, bool cell = false) =>
             Level(
@@ -297,23 +308,24 @@ internal static class Program
                         AddBox(ctx, new BoundingBox(doorAt - h, doorAt + h), AcousticMaterial.Door);
                         return;
                     }
-                    Check(
-                        Doors.Boxes(
-                            new Vector3(h),
-                            DoorMotion.Sideways,
-                            open,
-                            blockToFrame,
-                            out var aperture,
-                            out var leaf
-                        ),
-                        "door aligned"
+                    var n = Doors.Boxes(
+                        new Vector3(h),
+                        DoorMotion.Sideways,
+                        open,
+                        blockToFrame,
+                        apertures,
+                        leaves
                     );
-                    Doors.ToEngine(leaf, min, max);
-                    var id = Native.ra_object_add(ctx, min, max, (uint)AcousticMaterial.Door);
-                    Check(id != uint.MaxValue, "object added");
-                    Doors.ToEngine(aperture, min, max);
-                    Native.ra_object_aperture(ctx, id, min, max);
-                    Native.ra_object_enabled(ctx, id, open < 1 ? 1u : 0u);
+                    Check(n == 2, "door aligned");
+                    for (var i = 0; i < n; i++)
+                    {
+                        Doors.ToEngine(leaves[i], min, max);
+                        var id = Native.ra_object_add(ctx, min, max, (uint)AcousticMaterial.Door);
+                        Check(id != uint.MaxValue, "object added");
+                        Doors.ToEngine(apertures[i], min, max);
+                        Native.ra_object_aperture(ctx, id, min, max);
+                        Native.ra_object_enabled(ctx, id, open < 1 ? 1u : 0u);
+                    }
                 },
                 Engine(ear),
                 Engine(source)

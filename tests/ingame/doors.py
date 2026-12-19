@@ -3,21 +3,24 @@ a door moving costs no geometry rebuild.
 
 In RemoteAPITestSpace (arcade sound) the rig pastes a static large grid: a row
 of closed armor rooms on a common floor, 20 m apart, each with a sound block
-and a battery at its back and a door in its front wall. The first ten rooms
+and a battery at its back and a door in its front wall. The first twelve rooms
 hold a sliding door (MyDoor, 1x1x1) and a hangar door (MyAirtightHangarDoor,
-1x3x1) each held at an open ratio of 1, 0.75, 0.5, 0.25 and 0: their opening
+1x3x1) each held at an open ratio of 1, 0.75, 0.5, 0.25, 0.1 and 0: their opening
 comes from the blueprint and they are switched off, so they stay put. The
 character stands 10 m in front of each door, the room's alert plays, and the
 level of the plugin's capture over 4 s is taken.
 
 The last two rooms have a powered sliding door and hangar door. With the
 listener in front, the rig opens and closes each twice and counts the
-plugin's geometry rebuilds meanwhile (each door move rebuilt it before), and
-prints the level every 0.5 s while the hangar door closes with the alert on.
+plugin's geometry rebuilds meanwhile (each door move rebuilt it before).
 
-Passes when, for both door types, the level falls as the door closes (each
-step at least 0.5 dB quieter than the step before), the shut door is at least
-6 dB under the open one, and the moving doors rebuilt nothing.
+Passes when, for both door types, the level falls as the door closes (no
+step more than 0.5 dB louder than the one before: the measurement's noise),
+the shut door is at least 10 dB under the open one, a partly open door sounds
+between the two (a step at least 1.5 dB under open and 3 dB over shut), and
+the moving doors rebuilt nothing. The gaps open where the direct path runs
+(a sliding door parts in the middle, a hangar door rises from the floor), so
+the first steps of closing change the level little.
 
     RIG_EXPECT=before  a run of a build from before SE-2875: the partly open
                        doors as loud as the open one (within 2 dB), only the
@@ -51,7 +54,7 @@ from shapes import block, frames, level, stage_world  # noqa: E402
 EXPECT_BEFORE = os.environ.get("RIG_EXPECT") == "before"
 LABEL = os.environ.get("RIG_LABEL", "before" if EXPECT_BEFORE else "now")
 
-RATIOS = [1.0, 0.75, 0.5, 0.25, 0.0]
+RATIOS = [1.0, 0.75, 0.5, 0.25, 0.1, 0.0]
 DOOR_MAX_OPEN = 1.2  # MaxOpen of the large sliding door
 # (name, kind, ratio or None for a powered door)
 ROOMS = [("door", "Door", r) for r in RATIOS]
@@ -269,24 +272,17 @@ def main() -> int:
             time.sleep(2)
             before = rebuilds(started)
             travel = 2 if kind == "Door" else 12
-            series = []
-            for cycle in range(2):
+            for _ in range(2):
                 api.apply_action(grid, (x0 + 2, 1, FRONT), "Open_On")
                 time.sleep(travel)
                 api.apply_action(grid, (x0 + 2, 1, FRONT), "Open_Off")
-                t0 = time.time()
-                while time.time() - t0 < travel:
-                    a = frames(capture)
-                    time.sleep(0.5)
-                    if cycle == 1:
-                        series.append(round(level(capture, a, frames(capture)), 1))
+                time.sleep(travel)
             time.sleep(2)
             moved = rebuilds(started) - before
             api.apply_action(grid, (x0 + 1, 1, 1), "StopSound")
-            motion[name] = {"rebuilds": moved, "closing_levels": series}
+            motion[name] = {"rebuilds": moved}
             print(
-                f"  {name:6} opened and closed twice: {moved} geometry rebuilds; "
-                f"level every 0.5 s while closing: {series}",
+                f"  {name:6} opened and closed twice: {moved} geometry rebuilds",
                 flush=True,
             )
     finally:
@@ -325,9 +321,14 @@ def main() -> int:
                 failures.append(f"{name}: expected the shut door to muffle")
         else:
             for a, b in zip(RATIOS, RATIOS[1:]):
-                if steps[b]["level"] > steps[a]["level"] - 0.5:
-                    failures.append(f"{name}: open {b} not quieter than open {a}")
-            if shut > -6:
+                if steps[b]["level"] > steps[a]["level"] + 0.5:
+                    failures.append(f"{name}: open {b} louder than open {a}")
+            between = [
+                r for r in RATIOS[1:-1] if -1.5 >= steps[r]["against_open"] >= shut + 3
+            ]
+            if not between:
+                failures.append(f"{name}: no partly open step between open and shut")
+            if shut > -10:
                 failures.append(f"{name}: the shut door muffles only {shut:.1f} dB")
     for name, m in motion.items():
         if EXPECT_BEFORE and m["rebuilds"] == 0:
