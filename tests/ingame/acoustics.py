@@ -25,7 +25,8 @@ It measures the plugin's capture:
                Proton only the grinder counts: Proton has no WMA decoder and
                gives every xWMA wave, the game's own included, as silence or
                nothing (its media converter's placeholder)
-    frame time perf_health frame times for 30 s inside the open room with the
+    frame time the game's update time (Remote's perf_data) and the time between
+               updates (perf_health) over 30 s inside the open room with the
                alert playing
 
 and fails if the plugin was disabled by an error or the game went away.
@@ -364,21 +365,22 @@ def main() -> int:
 
         if PLUGIN_OFF and GAME_MONITOR:
             game_mix = {}
-            for name, label in (("open", "pcm"), ("xwma", "xwma"), ("adpcm", "adpcm")):
+            stations = [("xwma", "quiet"), ("open", "pcm"), ("xwma", "xwma")]
+            for name, label in stations + [("adpcm", "adpcm")]:
                 ear_at(at(name, INSIDE if name == "adpcm" else (2, 1, STAND)))
                 wav = DATA / f"game-{label}.wav"
                 wav.unlink(missing_ok=True)
                 rec = record_game(wav)
                 if name == "adpcm":
                     api.set_enabled(grid, at(name, SOUND), True)
-                else:
+                elif label != "quiet":
                     api.apply_action(grid, at(name, SOUND), "PlaySound")
                 time.sleep(5)
                 rec.terminate()
                 rec.wait(timeout=10)
                 if name == "adpcm":
                     api.set_enabled(grid, at(name, SOUND), False)
-                else:
+                elif label != "quiet":
                     api.apply_action(grid, at(name, SOUND), "StopSound")
                 time.sleep(2)
                 game_mix[label] = wav_level(wav, skip_s=1.5)
@@ -389,21 +391,26 @@ def main() -> int:
 
         ear_at(at("open", INSIDE))
         api.apply_action(grid, at("open", SOUND), "PlaySound")
+        api.perf_enable()
         time.sleep(3)
-        samples = []
+        # perf_data: the game's update time (Game.UpdateInternal) over its last
+        # 300 frames; perf_health: the time between updates (60 per second)
+        updates, intervals = [], []
         end = time.time() + FRAME_SECONDS
         while time.time() < end:
-            h = api.perf_health()
-            samples.append((h.get("frameAvgMs"), h.get("frameMaxMs")))
-            time.sleep(1)
+            time.sleep(5)
+            data = api.perf_data()
+            frame = data.get("frame") or data.get("Frame") or {}
+            updates.append({k[0].lower() + k[1:]: v for k, v in frame.items()})
+            intervals.append(api.perf_health().get("frameAvgMs"))
+        api.perf_disable()
         api.apply_action(grid, at("open", SOUND), "StopSound")
-        avg = [s[0] for s in samples if s[0] is not None]
-        peak = [s[1] for s in samples if s[1] is not None]
+        avg = [u["avgMs"] for u in updates if u.get("avgMs") is not None]
         result["frame"] = {
             "samples": len(avg),
             "avg_ms": statistics.mean(avg) if avg else None,
-            "median_ms": statistics.median(avg) if avg else None,
-            "max_ms": max(peak) if peak else None,
+            "max_ms": max((u.get("maxMs") or 0) for u in updates) if avg else None,
+            "interval_ms": statistics.mean(i for i in intervals if i) if avg else None,
         }
         print(f"  frame time: {result['frame']}", flush=True)
         alive = api.get_view() is not None
@@ -456,9 +463,9 @@ def main() -> int:
         base = json.loads(off.read_text())["frame"]
         result["frame_against_off_ms"] = result["frame"]["avg_ms"] - base["avg_ms"]
         print(
-            f"frame time: on {result['frame']['avg_ms']:.2f} ms, off {base['avg_ms']:.2f} ms "
-            f"(median {result['frame']['median_ms']:.2f} / {base['median_ms']:.2f}, "
-            f"max {result['frame']['max_ms']:.1f} / {base['max_ms']:.1f})"
+            f"update time: on {result['frame']['avg_ms']:.2f} ms, off {base['avg_ms']:.2f} ms "
+            f"(max {result['frame']['max_ms']:.1f} / {base['max_ms']:.1f}, "
+            f"between updates {result['frame']['interval_ms']:.2f} / {base['interval_ms']:.2f})"
         )
     result["failures"] = failures
     (DATA / f"acoustics-{LABEL}.json").write_text(json.dumps(result, indent=2))
