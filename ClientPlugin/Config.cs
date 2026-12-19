@@ -25,6 +25,9 @@ public class Config : INotifyPropertyChanged
     private int geometryRadius = 60;
     private float loudness = 0.25f;
     private bool showStats;
+    private bool earAdaptation = true;
+    private int earMaxCut = 12;
+    private int earMaxBoost = 0;
     private int thrusterVolume = 100;
     private int weaponVolume = 100;
     private int toolVolume = 100;
@@ -104,6 +107,49 @@ public class Config : INotifyPropertyChanged
     {
         get => showStats;
         set => SetField(ref showStats, value);
+    }
+
+    [Separator("Ear adaptation")]
+    [Checkbox(
+        label: "Ear adaptation",
+        description: "Lower the volume in very loud places and, if Largest boost allows it, raise it in very quiet ones, the way the ear adapts. Off, everything plays at its own level"
+    )]
+    public bool EarAdaptation
+    {
+        get => earAdaptation;
+        set => SetField(ref earAdaptation, value);
+    }
+
+    [Slider(
+        0f,
+        30f,
+        1f,
+        SliderAttribute.SliderType.Integer,
+        label: "Largest cut",
+        description: "How far the ear adaptation may lower a very loud place (above about 80 dB SPL)",
+        enabledBy: nameof(EarAdaptation),
+        unit: "dB"
+    )]
+    public int EarMaxCut
+    {
+        get => earMaxCut;
+        set => SetField(ref earMaxCut, value);
+    }
+
+    [Slider(
+        0f,
+        24f,
+        1f,
+        SliderAttribute.SliderType.Integer,
+        label: "Largest boost",
+        description: "How far the ear adaptation may raise a very quiet place (below about 50 dB SPL). Above 0 the first sounds after a silence play louder",
+        enabledBy: nameof(EarAdaptation),
+        unit: "dB"
+    )]
+    public int EarMaxBoost
+    {
+        get => earMaxBoost;
+        set => SetField(ref earMaxBoost, value);
     }
 
     [Separator("Volume of each kind of sound")]

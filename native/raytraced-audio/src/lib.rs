@@ -16,6 +16,8 @@
 // and mirrored in ClientPlugin/Audio/Native.cs.
 #![allow(clippy::missing_safety_doc)]
 
+mod ear;
+
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -33,7 +35,7 @@ use omg_audio::{
 };
 
 /// Bumped on every change of the exported functions or their meaning.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// Frames rendered per mixer call: the granularity of loop starts.
 const BLOCK: usize = 256;
@@ -100,6 +102,8 @@ enum Cmd {
     Stop(u32),
     Gain(SourceId, f32),
     Master(f32),
+    /// The ear's adaptation: on, its largest cut and boost (dB).
+    Ear(bool, f32, f32),
 }
 
 #[derive(Default)]
@@ -114,6 +118,7 @@ struct VoiceSlot {
 
 struct Renderer {
     out: AudioOut,
+    ear: ear::Ear,
     rx: Receiver<Cmd>,
     voices: Vec<VoiceSlot>,
     pending: Vec<usize>,
@@ -222,6 +227,7 @@ impl Renderer {
             }
             Cmd::Gain(source, gain) => mixer.set_source_gain(source, gain),
             Cmd::Master(gain) => mixer.set_master(gain),
+            Cmd::Ear(on, cut, boost) => self.ear.set(on, cut, boost),
         }
     }
 
@@ -237,6 +243,8 @@ impl Renderer {
             self.start_due_loops();
             let n = (frames - done).min(BLOCK);
             self.out.render(&mut self.l[..n], &mut self.r[..n]);
+            let level = self.out.mixer().ear().0;
+            self.ear.process(level, &mut self.l[..n], &mut self.r[..n]);
             self.meter_voices();
             for k in 0..n {
                 let frame = &mut data[(done + k) * channels..(done + k + 1) * channels];
@@ -645,7 +653,9 @@ pub unsafe extern "C" fn ra_create(
             mixer_capacity: 128,
             ..EngineConfig::default()
         };
-        let (engine, out) = Engine::new(sample_rate, cfg);
+        let (engine, mut out) = Engine::new(sample_rate, cfg);
+        // the ear is `ear::Ear`, with the range the player sets
+        out.mixer().set_ear(false);
         let (tx, rx) = channel();
         let load = Arc::new(AtomicU32::new(0));
         let rendering = Arc::new(AtomicU32::new(0));
@@ -661,6 +671,7 @@ pub unsafe extern "C" fn ra_create(
             .map(|_| Arc::new(Mutex::new(Vec::new())));
         let renderer = Renderer {
             out,
+            ear: ear::Ear::new(sample_rate),
             rx,
             voices: (0..VOICE_SLOTS).map(|_| VoiceSlot::default()).collect(),
             pending: Vec::with_capacity(VOICE_SLOTS),
@@ -898,6 +909,17 @@ pub extern "C" fn ra_master(ctx: *mut Ctx, gain: f32) {
         g.tx.send(Cmd::Master(gain.max(0.0)))
             .map_err(|_| "audio thread gone")?;
         Ok(())
+    })
+}
+
+/// The ear's adaptation: `on` (0 or 1) and its range, the largest cut of a
+/// loud scene and the largest boost of a quiet one (dB, 0 or more). Off,
+/// the mix plays at its own level.
+#[no_mangle]
+pub extern "C" fn ra_ear(ctx: *mut Ctx, on: u32, max_cut_db: f32, max_boost_db: f32) {
+    with_game(ctx, (), |g| {
+        g.tx.send(Cmd::Ear(on != 0, max_cut_db, max_boost_db))
+            .map_err(|_| "audio thread gone".into())
     })
 }
 
@@ -1178,6 +1200,175 @@ mod tests {
                 "from {from:?} to {to:?}: settled in {seconds} s"
             );
             let _: &Mixer = &mixer;
+        }
+    }
+
+    /// Measures the ear's levels (SE-2862). Not an assertion: run with
+    /// `cargo test --release ear_levels -- --ignored --nocapture` and read
+    /// the table. A box room, the listener standing, a source at their feet.
+    /// - steps: 15 s of silence, then a step every 0.5 s for 30 s: the first
+    ///   step's peak and the median peak of the last 10 s.
+    /// - loud: 60 s of silence, then a steady loud noise: its level in the
+    ///   first 0.5 s, at 2, 5, 10 and 20 s.
+    /// Levels are dBFS of the output; each mode against the ear off.
+    #[test]
+    #[ignore]
+    fn ear_levels() {
+        use omg_audio::Simulation;
+        let rate = 48_000.0f32;
+        let room = || {
+            let mut g = Geometry::new();
+            let m = g.material(Material::METAL);
+            for (lo, hi) in [
+                ([-5.0, -5.0, -0.2], [5.0, 5.0, 0.0]),
+                ([-5.0, -5.0, 3.0], [5.0, 5.0, 3.2]),
+                ([-5.2, -5.0, 0.0], [-5.0, 5.0, 3.0]),
+                ([5.0, -5.0, 0.0], [5.2, 5.0, 3.0]),
+                ([-5.0, -5.2, 0.0], [5.0, -5.0, 3.0]),
+                ([-5.0, 5.0, 0.0], [5.0, 5.2, 3.0]),
+            ] {
+                g.add_box(lo, hi, m);
+            }
+            g
+        };
+        let mut seed = 11u32;
+        let mut noise = |n: usize, decay_s: f32, amp: f32| -> Vec<f32> {
+            (0..n)
+                .map(|i| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let x = (seed >> 8) as f32 / (1 << 24) as f32 - 0.5;
+                    2.0 * amp * x * (-(i as f32) / (decay_s * rate)).exp()
+                })
+                .collect()
+        };
+        let step = omg_audio::clip(&noise(4_800, 0.02, 0.5));
+        let hum = omg_audio::clip(&noise(96_000, 1e9, 0.3));
+        // source amplitudes: steps peaking about 30 dB under full scale
+        // with the ear off, a hum about 25 dB under it
+        let (step_gain, hum_gain) = (0.3, 0.6);
+        // engine: the omg-audio ear (0.2.0); Some: this stage
+        #[derive(Clone, Copy)]
+        enum Mode {
+            Engine,
+            Stage(bool, f32, f32),
+        }
+        let run = |mode: Mode, scene: &str| -> Vec<f32> {
+            let tick = 0.05;
+            let mut sim = Simulation::new(Config {
+                sample_rate: rate,
+                tick_s: tick,
+                kernel_thread: false,
+                ..sim_config(Quality::Medium)
+            });
+            sim.set_geometry(room());
+            sim.set_listener([0.0, 0.0, 1.7], 0.0, 0.0, 0.0);
+            let mut mixer = omg_audio::Mixer::with_capacity(rate, Hrir::builtin(), 4);
+            let mut ear = ear::Ear::new(rate);
+            match mode {
+                Mode::Engine => mixer.set_ear(true),
+                Mode::Stage(on, cut, boost) => {
+                    mixer.set_ear(false);
+                    ear.set(on, cut, boost);
+                }
+            }
+            let src = sim.add_source(SourceDesc {
+                position: [0.3, 0.0, 0.1],
+                gain: if scene == "steps" {
+                    step_gain
+                } else {
+                    hum_gain
+                },
+                active: true,
+            });
+            let (silence, total) = if scene == "steps" {
+                (15.0, 45.0)
+            } else {
+                (60.0, 80.0)
+            };
+            let (mut l, mut r) = (vec![0f32; 240], vec![0f32; 240]);
+            let mut out = Vec::new();
+            for k in 0..(total / tick) as usize {
+                let t = k as f32 * tick;
+                if scene == "steps" && t >= silence && ((t - silence) / 0.5).fract() < 1e-3 {
+                    mixer.play(
+                        src,
+                        &step,
+                        Play {
+                            looped: false,
+                            gain: 1.0,
+                            rate: 1.0,
+                        },
+                    );
+                }
+                if scene == "loud" && (t - silence).abs() < 1e-3 {
+                    mixer.play(
+                        src,
+                        &hum,
+                        Play {
+                            looped: true,
+                            gain: 1.0,
+                            rate: 1.0,
+                        },
+                    );
+                }
+                let frame = sim.tick();
+                mixer.apply(&frame);
+                for _ in 0..10 {
+                    mixer.render(&mut l, &mut r);
+                    if let Mode::Stage(..) = mode {
+                        let level = mixer.ear().0;
+                        ear.process(level, &mut l, &mut r);
+                    }
+                    if t >= silence {
+                        out.extend(l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)));
+                    }
+                }
+            }
+            out
+        };
+        let db = |x: f32| 20.0 * x.max(1e-9).log10();
+        let peak = |v: &[f32]| v.iter().fold(0f32, |m, x| m.max(x.abs()));
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+        let half = (0.5 * rate) as usize;
+        let steps = |v: &[f32]| -> (f32, f32) {
+            let mut p: Vec<f32> = v.chunks(half).map(|c| db(peak(c))).collect();
+            let first = p[0];
+            let n = p.len();
+            let last = &mut p[n - 20..];
+            last.sort_by(f32::total_cmp);
+            (first, last[10])
+        };
+        let loud = |v: &[f32]| -> Vec<f32> {
+            [0.0, 2.0, 5.0, 10.0, 19.5]
+                .iter()
+                .map(|t| {
+                    let i = (t * rate) as usize;
+                    db(rms(&v[i..i + half]))
+                })
+                .collect()
+        };
+        let modes = [
+            ("0.2.0: omg-audio ear", Mode::Engine),
+            ("ear off", Mode::Stage(false, 0.0, 0.0)),
+            ("on, cut 12 boost 0", Mode::Stage(true, 12.0, 0.0)),
+            ("on, cut 12 boost 12", Mode::Stage(true, 12.0, 12.0)),
+        ];
+        let off_steps = steps(&run(modes[1].1, "steps"));
+        let off_loud = loud(&run(modes[1].1, "loud"));
+        println!("steps (dBFS peak): first, median of the last 10 s | loud after 60 s silence (dBFS RMS): 0, 2, 5, 10, 20 s");
+        for (name, mode) in modes {
+            let (first, median) = steps(&run(mode, "steps"));
+            let l = loud(&run(mode, "loud"));
+            println!(
+                "{name:24} steps {first:6.1} ({:+5.1}) {median:6.1} ({:+5.1}) | loud {}",
+                first - off_steps.0,
+                median - off_steps.1,
+                l.iter()
+                    .zip(&off_loud)
+                    .map(|(a, b)| format!("{a:6.1} ({:+5.1})", a - b))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
         }
     }
 }

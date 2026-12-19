@@ -62,6 +62,7 @@ internal sealed class Session : IDisposable
     private int frameCounter;
     private float master = -1;
     private TraceQuality? quality;
+    private (bool, int, int)? ear;
     private readonly Diagnostics diag = LogStats ? new Diagnostics() : null;
 
     private Session(IntPtr ctx)
@@ -341,6 +342,17 @@ internal sealed class Session : IDisposable
         {
             quality = config.Quality;
             Native.ra_set_quality(ctx, (uint)config.Quality);
+        }
+        var wantEar = (config.EarAdaptation, config.EarMaxCut, config.EarMaxBoost);
+        if (ear != wantEar)
+        {
+            ear = wantEar;
+            Native.ra_ear(
+                ctx,
+                config.EarAdaptation ? 1u : 0u,
+                config.EarMaxCut,
+                config.EarMaxBoost
+            );
         }
 
         if (frameCounter++ % 30 == 0)

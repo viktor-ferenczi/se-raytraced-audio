@@ -68,10 +68,30 @@ slider scales them there. Other sounds the game keeps (music, voice chat, the
 tool in your hands in first person, vacuum sounds in realistic mode) follow
 the game's own volume sliders alone.
 
-The engine imitates how the ear adapts to loud places. When the scene is
-very loud, a lowered slider is heard as a smaller drop than it says after a
-second or so, the way a loud room sounds less loud once you are in it.
-Against the other sounds playing at the time, the kind keeps its new level.
+With Ear adaptation on, a lowered slider in a very loud place is heard as a
+smaller drop than it says after a second or so, the way a loud room sounds
+less loud once you are in it. Against the other sounds playing at the time,
+the kind keeps its new level.
+
+## Ear adaptation
+
+The plugin can play the scene the way the ear adapts to it: a loud place
+is lowered after a second or so, and comes back over about 8 seconds after
+you leave it. A single shot doesn't move it; the engine's limiter takes the
+peaks. Ordinary scenes, from about 50 to 80 dB SPL in the engine's
+calibration, play at their own level.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Ear adaptation | on | off: every scene plays at its own level |
+| Largest cut | 12 dB | how far a very loud place is lowered; above 80 dB SPL it hears a level change at half its size |
+| Largest boost | 0 dB | how far a very quiet place (below 50 dB SPL) is raised |
+
+With a boost above 0 the first sounds after a silence play louder, until
+the ear catches up within a few seconds. Up to version 0.2.0 the engine's own
+ear did that with up to 24 dB, played ordinary scenes 5 dB up, and took ten
+seconds or more to catch up after a long silence, so the plugin was much too
+loud at times. The defaults never raise the volume.
 
 ## Known limitations
 

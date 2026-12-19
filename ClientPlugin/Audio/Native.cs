@@ -15,7 +15,7 @@ namespace ClientPlugin.Audio;
 internal static class Native
 {
     private const string Lib = "raytraced_audio";
-    public const uint AbiVersion = 2;
+    public const uint AbiVersion = 3;
 
     public static bool IsWindows => Path.DirectorySeparatorChar == '\\';
     public static string FileName => IsWindows ? "raytraced_audio.dll" : "libraytraced_audio.so";
@@ -167,6 +167,9 @@ internal static class Native
 
     [DllImport(Lib)]
     public static extern void ra_master(IntPtr ctx, float gain);
+
+    [DllImport(Lib)]
+    public static extern void ra_ear(IntPtr ctx, uint on, float maxCutDb, float maxBoostDb);
 
     [DllImport(Lib)]
     public static extern void ra_geometry_begin(IntPtr ctx);
