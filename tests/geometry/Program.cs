@@ -68,6 +68,7 @@ internal static class Program
         DoorBoxes();
         DoorLevels();
         Reflections();
+        DoorSound();
     }
 
     /// <summary>
@@ -553,6 +554,126 @@ internal static class Program
                 $"open {ratios[i]}: quieter than open {ratios[i - 1]}"
             );
         Check(levels[^1] < levels[0] - 10, "the shut door muffles by more than 10 dB");
+    }
+
+    /// <summary>
+    /// A sliding door's own sound as the door opens over a second: the game
+    /// plays it from the middle of the door block, inside the leaves. In
+    /// the rooms of <see cref="DoorLevels"/>, with the ear in one of them,
+    /// the sound must come within 3 dB of its level through the open door
+    /// in 150 ms (a tick and a half): the leaves held it back 0.3 s, until
+    /// they had parted, before the plugin moved it out of the doorway.
+    /// </summary>
+    private static void DoorSound()
+    {
+        Console.WriteLine("A sliding door's own sound as it opens:");
+        var h = LargeGrid / 2;
+        var orientation = new MyBlockOrientation(
+            Base6Directions.Direction.Right,
+            Base6Directions.Direction.Up
+        );
+        orientation.GetMatrix(out var rotation);
+        var doorAt = new Vector3(0, h, 0);
+        var blockToFrame = (MatrixD)(rotation * Matrix.CreateTranslation(doorAt));
+        var walls = new List<BoundingBox>
+        {
+            new(new Vector3(-10, -0.2f, -5), new Vector3(10, 0, 5)),
+            new(new Vector3(-10, 3, -5), new Vector3(10, 3.2f, 5)),
+            new(new Vector3(-10.2f, 0, -5), new Vector3(-10, 3, 5)),
+            new(new Vector3(10, 0, -5), new Vector3(10.2f, 3, 5)),
+            new(new Vector3(-10, 0, -5.2f), new Vector3(10, 3, -5)),
+            new(new Vector3(-10, 0, 5), new Vector3(10, 3, 5.2f)),
+            new(new Vector3(-0.1f, 0, -5), new Vector3(0.1f, 3, -h)),
+            new(new Vector3(-0.1f, 0, h), new Vector3(0.1f, 3, 5)),
+            new(new Vector3(-0.1f, 2 * h, -h), new Vector3(0.1f, 3, h)),
+        };
+        var ear = new Vector3(5, 1.7f, -2);
+        var doorway = new Doorway(
+            new BoundingBox(
+                new Vector3(-h, -h, -Doors.Thickness / 2),
+                new Vector3(h, h, Doors.Thickness / 2)
+            ),
+            2,
+            0,
+            0
+        );
+        var apertures = new BoundingBox[2];
+        var leaves = new BoundingBox[2];
+        Doors.Boxes(doorway, 0, blockToFrame, apertures, leaves);
+        var at = doorAt;
+        foreach (var a in apertures)
+            at = Doors.OutOfDoorway(a, at, ear);
+        Check(
+            at.X > Doors.Thickness / 2 && at.X < 0.5f,
+            $"the sound moved out to the ear's side: {at}"
+        );
+
+        var path = Path.Combine(Path.GetTempPath(), $"geometry-tests-{Environment.ProcessId}.wav");
+        File.Delete(path);
+        var ctx = Native.ra_create(1, 20, 1, Encoding.UTF8.GetBytes(path + "\0"));
+        Check(ctx != IntPtr.Zero, "engine started");
+        Native.ra_ear(ctx, 0, 0, 0);
+        Native.ra_geometry_begin(ctx);
+        foreach (var w in walls)
+            AddBox(ctx, w, AcousticMaterial.Metal);
+        var (min, max) = (new float[3], new float[3]);
+        var ids = new uint[2];
+        for (var i = 0; i < 2; i++)
+        {
+            Doors.ToEngine(leaves[i], min, max);
+            ids[i] = Native.ra_object_add(ctx, min, max, (uint)AcousticMaterial.Door);
+            Doors.ToEngine(apertures[i], min, max);
+            Native.ra_object_aperture(ctx, ids[i], min, max);
+        }
+        Native.ra_geometry_commit(ctx);
+        var e = Engine(ear);
+        Native.ra_listener(ctx, new[] { e.X, e.Y, e.Z }, 0, 0, 0);
+        var seed = 5u;
+        var noise = new float[48000 * 3];
+        for (var k = 0; k < noise.Length; k++)
+        {
+            seed = seed * 1664525 + 1013904223;
+            noise[k] = ((seed >> 8) / (float)(1 << 24) - 0.5f) * 0.3f;
+        }
+        var clip = Native.ra_clip_create(ctx, noise, (uint)noise.Length, 48000);
+        var s = Engine(at);
+        var src = Native.ra_source_add(ctx, new[] { s.X, s.Y, s.Z }, 1);
+        Thread.Sleep(1000);
+        Native.ra_play(ctx, src, 0, clip, 1, 1);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (clock.Elapsed.TotalSeconds < 2.5)
+        {
+            var r = Math.Min(1f, (float)clock.Elapsed.TotalSeconds);
+            Doors.Boxes(doorway, r, blockToFrame, apertures, leaves);
+            for (var i = 0; i < 2; i++)
+            {
+                Doors.ToEngine(leaves[i], min, max);
+                Native.ra_object_set(ctx, ids[i], min, max);
+            }
+            Thread.Sleep(16);
+        }
+        Native.ra_destroy(ctx);
+
+        var wav = File.ReadAllBytes(path);
+        File.Delete(path);
+        var samples = new float[(wav.Length - 44) / 4];
+        Buffer.BlockCopy(wav, 44, samples, 0, samples.Length * 4);
+        // 20 ms windows of both channels
+        const int Window = 960;
+        var levels = new List<double>();
+        for (var k = 0; k + 2 * Window <= samples.Length; k += 2 * Window)
+        {
+            double sum = 0;
+            for (var j = 0; j < 2 * Window; j++)
+                sum += (double)samples[k + j] * samples[k + j];
+            levels.Add(10 * Math.Log10(sum / Window + 1e-20));
+        }
+        var open = levels.Skip(levels.Count - 25).Average();
+        var first = levels.FindIndex(x => x > -100);
+        var near = levels.FindIndex(x => x > open - 3);
+        var ms = (near - first) * 20;
+        Console.WriteLine($"  within 3 dB of the open door's level {ms} ms after it starts");
+        Check(first >= 0 && ms <= 150, $"the door's sound heard at once, not {ms} ms late");
     }
 
     private static Vector3 Engine(Vector3 game) => new(game.X, -game.Z, game.Y);

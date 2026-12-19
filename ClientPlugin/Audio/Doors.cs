@@ -363,7 +363,8 @@ internal sealed class Doors
                     Box = boxes[i],
                 };
             }
-            tracked[door] = added;
+            lock (tracked)
+                tracked[door] = added;
             if (Session.LogStats)
                 Diagnostics.Log(
                     $"door {door.BlockDefinition.Id} open {((IMyDoor)door).OpenRatio:0.00}: "
@@ -416,6 +417,76 @@ internal sealed class Doors
             Remove(ctx, block);
     }
 
+    /// <summary>How far (m) a door's own sound is moved out of what blocks it.</summary>
+    public const float Clearance = 0.1f;
+
+    /// <summary>
+    /// Where the door's own sound plays from, given that the game plays it
+    /// at <paramref name="point"/>, the middle of the block (frame
+    /// coordinates): out of the door's leaves, or of its block when it is a
+    /// wall in the static geometry, on the <paramref name="listener"/>'s
+    /// side. The leaves would muffle it as if it came from behind the door:
+    /// an opening sliding door was heard 0.3 s late, once its leaves had
+    /// parted.
+    /// </summary>
+    public Vector3 SoundAt(MyDoorBase block, Vector3 point, Vector3 listener, AcousticFrame frame)
+    {
+        // Voices start on any thread
+        Door door;
+        lock (tracked)
+            tracked.TryGetValue(block, out door);
+        if (door != null)
+        {
+            foreach (var leaf in door.Leaves)
+            {
+                var moved = OutOfDoorway(leaf.Aperture, point, listener);
+                if (moved != point)
+                    return moved;
+            }
+            return point;
+        }
+        // The block's cells as a box of the frame
+        var grid = block.CubeGrid;
+        var lo = (Vector3)block.Min * grid.GridSize - grid.GridSize / 2;
+        var hi = (Vector3)block.Max * grid.GridSize + grid.GridSize / 2;
+        var toFrame = (Matrix)frame.Transform(grid.PositionComp.WorldMatrixRef);
+        var box = Placed(lo, hi, toFrame);
+        if (box.Contains(point) == ContainmentType.Disjoint)
+            return point;
+        // Out through the face the listener is most beyond
+        var (d, half) = (listener - box.Center, box.HalfExtents);
+        var r = new Vector3(Math.Abs(d.X) / half.X, Math.Abs(d.Y) / half.Y, Math.Abs(d.Z) / half.Z);
+        var axis =
+            r.X >= r.Y && r.X >= r.Z ? 0
+            : r.Y >= r.Z ? 1
+            : 2;
+        return Out(box, point, listener, axis);
+    }
+
+    /// <summary>A point in a leaf's part of a doorway (<paramref name="aperture"/>) moved out across it to the listener's side; any other point as it is.</summary>
+    public static Vector3 OutOfDoorway(BoundingBox aperture, Vector3 point, Vector3 listener)
+    {
+        if (aperture.Contains(point) == ContainmentType.Disjoint)
+            return point;
+        var size = aperture.Size;
+        var thin =
+            size.X <= size.Y && size.X <= size.Z ? 0
+            : size.Y <= size.Z ? 1
+            : 2;
+        return Out(aperture, point, listener, thin);
+    }
+
+    private static Vector3 Out(BoundingBox box, Vector3 point, Vector3 listener, int axis)
+    {
+        point.SetDim(
+            axis,
+            listener.GetDim(axis) >= box.Center.GetDim(axis)
+                ? box.Max.GetDim(axis) + Clearance
+                : box.Min.GetDim(axis) - Clearance
+        );
+        return point;
+    }
+
     /// <summary>Drops every door from the engine; the next <see cref="Collect"/> adds them again (their materials changed).</summary>
     public void Reset(IntPtr ctx)
     {
@@ -431,7 +502,8 @@ internal sealed class Doors
             return;
         foreach (var leaf in door.Leaves)
             Native.ra_object_remove(ctx, leaf.Id);
-        tracked.Remove(block);
+        lock (tracked)
+            tracked.Remove(block);
     }
 
     /// <summary>The door's leaves as it is now into <see cref="apertures"/> and <see cref="boxes"/>; their number.</summary>

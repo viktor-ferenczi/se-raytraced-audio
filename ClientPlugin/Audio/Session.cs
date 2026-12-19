@@ -317,8 +317,11 @@ internal sealed class Session : IDisposable
     private void SetPosition(Voice voice)
     {
         var camera = MySector.MainCamera;
-        var world = (camera?.Position ?? Vector3D.Zero) + voice.Emitter.SourcePosition;
-        AcousticFrame.ToEngine(frame.Point(world), position);
+        var listener = camera?.Position ?? Vector3D.Zero;
+        var at = frame.Point(listener + voice.Emitter.SourcePosition);
+        if (voice.Emitter is MyEntity3DSoundEmitter { Entity: MyDoorBase door })
+            at = doors.SoundAt(door, at, frame.Point(listener), frame);
+        AcousticFrame.ToEngine(at, position);
     }
 
     /// <summary>
