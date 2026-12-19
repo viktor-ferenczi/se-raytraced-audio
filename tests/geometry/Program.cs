@@ -59,6 +59,51 @@ internal static class Program
         Topologies();
         FreePartIsOutside();
         Audibility();
+        Reflections();
+    }
+
+    /// <summary>
+    /// A closed 12 x 8 x 3 m metal room, source and ear 6 m apart in it
+    /// (engine coordinates): its reverb fades with the metal's reflection
+    /// slider. 100 % is the metal as measured.
+    /// </summary>
+    private static void Reflections()
+    {
+        Console.WriteLine(
+            "Level in a metal room by its reflection slider (dB, relative to 100 %):"
+        );
+        static ConvexHull Box(Vector3 lo, Vector3 hi) =>
+            ConvexHull.Of(
+                Enumerable
+                    .Range(0, 8)
+                    .Select(i => new Vector3(
+                        (i & 1) == 0 ? lo.X : hi.X,
+                        (i & 2) == 0 ? lo.Y : hi.Y,
+                        (i & 4) == 0 ? lo.Z : hi.Z
+                    ))
+                    .ToList()
+            );
+        var walls = new List<ConvexHull>
+        {
+            Box(new Vector3(-6, -4, -0.2f), new Vector3(6, 4, 0)),
+            Box(new Vector3(-6, -4, 3), new Vector3(6, 4, 3.2f)),
+            Box(new Vector3(-6.2f, -4, 0), new Vector3(-6, 4, 3)),
+            Box(new Vector3(6, -4, 0), new Vector3(6.2f, 4, 3)),
+            Box(new Vector3(-6, -4.2f, 0), new Vector3(6, -4, 3)),
+            Box(new Vector3(-6, 4, 0), new Vector3(6, 4.2f, 3)),
+        };
+        var (ear, source) = (new Vector3(-3, 1, 1.7f), new Vector3(3, -1, 1.5f));
+        var shares = new[] { 1f, 0.5f, 0f };
+        var levels = shares.Select(r => Level(walls, ear, source, r)).ToArray();
+        Console.WriteLine(
+            "  "
+                + string.Join(
+                    "   ",
+                    shares.Select((r, i) => $"{r * 100, 3:0} %  {levels[i] - levels[0], 5:0.0}")
+                )
+        );
+        Check(levels[1] < levels[0] - 1, "50 % is quieter than 100 % by more than 1 dB");
+        Check(levels[2] < levels[1] - 1, "0 % is quieter than 50 % by more than 1 dB");
     }
 
     private static void Check(bool ok, string what)
@@ -179,13 +224,20 @@ internal static class Program
     }
 
     /// <summary>RMS level (dB) the engine renders at the listener from a noise source, over the last second of two.</summary>
-    private static float Level(List<ConvexHull> solids, Vector3 ear, Vector3 source)
+    /// <summary>The level at the ear, everything made of metal reflecting <paramref name="reflection"/> of what it reflects as measured.</summary>
+    private static float Level(
+        List<ConvexHull> solids,
+        Vector3 ear,
+        Vector3 source,
+        float reflection = 1
+    )
     {
         var path = Path.Combine(Path.GetTempPath(), $"geometry-tests-{Environment.ProcessId}.wav");
         File.Delete(path);
         var ctx = Native.ra_create(1, 20, 1, Encoding.UTF8.GetBytes(path + "\0"));
         Check(ctx != IntPtr.Zero, "engine started");
         Native.ra_ear(ctx, 0, 0, 0);
+        Native.ra_material_reflection(ctx, (uint)AcousticMaterial.Metal, reflection);
         Native.ra_geometry_begin(ctx);
         foreach (var s in solids)
         {

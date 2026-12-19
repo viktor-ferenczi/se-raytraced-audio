@@ -38,6 +38,10 @@ public class Config : INotifyPropertyChanged
     private int yourFootstepVolume = 100;
     private int impactVolume = 100;
     private int interfaceVolume = 100;
+    private int metalReflection = 50;
+    private int glassReflection = 50;
+    private int doorReflection = 50;
+    private int rockReflection = 50;
 
     #endregion
 
@@ -124,6 +128,77 @@ public class Config : INotifyPropertyChanged
         get => showStats;
         set => SetField(ref showStats, value);
     }
+
+    [Separator("Reflections of each material")]
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Blocks",
+        description: "How much of the sound armor and other blocks reflect, of what metal reflects. At 100 % it is real; lower dampens the echoes and the reverb of ship and station interiors",
+        unit: "%"
+    )]
+    public int MetalReflection
+    {
+        get => metalReflection;
+        set => SetField(ref metalReflection, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Windows",
+        description: "How much of the sound windows reflect, of what glass reflects",
+        unit: "%"
+    )]
+    public int GlassReflection
+    {
+        get => glassReflection;
+        set => SetField(ref glassReflection, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Doors",
+        description: "How much of the sound doors and hangar doors reflect, of what they reflect as built",
+        unit: "%"
+    )]
+    public int DoorReflection
+    {
+        get => doorReflection;
+        set => SetField(ref doorReflection, value);
+    }
+
+    [Slider(
+        0f,
+        100f,
+        5f,
+        SliderAttribute.SliderType.Integer,
+        label: "Rock",
+        description: "How much of the sound asteroids and planets reflect, of what rock reflects",
+        unit: "%"
+    )]
+    public int RockReflection
+    {
+        get => rockReflection;
+        set => SetField(ref rockReflection, value);
+    }
+
+    /// <summary>The reflection slider of a material as a share, 0 to 1.</summary>
+    internal float Reflection(AcousticMaterial material) =>
+        material switch
+        {
+            AcousticMaterial.Glass or AcousticMaterial.HeavyGlass => glassReflection,
+            AcousticMaterial.Door or AcousticMaterial.HeavyDoor => doorReflection,
+            AcousticMaterial.Rock => rockReflection,
+            _ => metalReflection,
+        } / 100f;
 
     [Separator("Ear adaptation")]
     [Checkbox(

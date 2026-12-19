@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
@@ -67,6 +68,12 @@ internal sealed class Session : IDisposable
     private TraceQuality? quality;
     private (bool, int, int)? ear;
     private int doppler = -1;
+
+    private static readonly AcousticMaterial[] Materials = (AcousticMaterial[])
+        Enum.GetValues(typeof(AcousticMaterial));
+
+    /// <summary>The reflection shares sent, per material; NaN: none yet.</summary>
+    private readonly float[] reflection = Materials.Select(_ => float.NaN).ToArray();
     private readonly Diagnostics diag = LogStats ? new Diagnostics() : null;
 
     private Session(IntPtr ctx)
@@ -378,6 +385,15 @@ internal sealed class Session : IDisposable
         {
             doppler = config.Doppler;
             Native.ra_doppler(ctx, doppler / 100f);
+        }
+        for (var i = 0; i < Materials.Length; i++)
+        {
+            var want = config.Reflection(Materials[i]);
+            if (want == reflection[i])
+                continue;
+            reflection[i] = want;
+            Native.ra_material_reflection(ctx, (uint)Materials[i], want);
+            geometry.Invalidate();
         }
 
         if (frameCounter++ % 30 == 0)
