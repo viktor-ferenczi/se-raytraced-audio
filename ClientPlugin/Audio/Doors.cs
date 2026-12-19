@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using Sandbox.Common.ObjectBuilders.Definitions;
+using Sandbox.Definitions;
 using Sandbox.Game.Entities;
 using Sandbox.ModAPI.Ingame;
 using VRage.Game.Entity;
@@ -8,14 +11,119 @@ using VRageMath;
 
 namespace ClientPlugin.Audio;
 
-/// <summary>How a door's leaves leave its doorway, in the block's own axes.</summary>
-internal enum DoorMotion
+/// <summary>
+/// Where a door's leaves sit, in its block's own axes (m, about the middle of
+/// its cells): the opening sound passes through and how the leaves leave it.
+/// </summary>
+internal readonly struct Doorway
 {
-    /// <summary>Two leaves parting along the block's X, the gap in the middle: sliding doors, gates, the airtight slide door.</summary>
-    Sideways,
+    /// <summary>The opening, <see cref="Doors.Thickness"/> thin across <see cref="Passage"/>.</summary>
+    public readonly BoundingBox Box;
 
-    /// <summary>One leaf up the block's Y, the opening growing from the bottom: hangar doors.</summary>
-    Upward,
+    /// <summary>The axis sound passes along: 0 X, 1 Y, 2 Z.</summary>
+    public readonly int Passage;
+
+    /// <summary>The axis the leaves move along.</summary>
+    public readonly int Slide;
+
+    /// <summary>0: two leaves part in the middle; +1 or -1: one leaf stays at that end of <see cref="Slide"/>, the opening growing from the other.</summary>
+    public readonly int Keep;
+
+    public Doorway(BoundingBox box, int passage, int slide, int keep)
+    {
+        Box = box;
+        Passage = passage;
+        Slide = slide;
+        Keep = keep;
+    }
+
+    public int Leaves => Keep == 0 ? 2 : 1;
+
+    /// <summary>
+    /// The doorway of a door block of <paramref name="size"/> cells, from the
+    /// game's airtightness marks: the cells the game counts as open along the
+    /// door's <paramref name="passage"/> axis (0 X, 1 Y, 2 Z; the game's
+    /// MyDoorBase.PassageAxis), neither of their faces across it sealed for
+    /// good. Without the axis, the first of Z, Y and X that has any. Null if
+    /// there is none: the door never opens a way through (a
+    /// rotary airlock), it is a wall. A hangar door (<paramref name="upward"/>)
+    /// keeps its top; a door passing along Z parts in the middle along X; a
+    /// hatch slides into the rest of its block.
+    /// </summary>
+    public static Doorway? Of(
+        Vector3I size,
+        float gridSize,
+        int? passage,
+        Dictionary<
+            Vector3I,
+            Dictionary<Vector3I, MyCubeBlockDefinition.MyCubePressurizationMark>
+        > marks,
+        bool upward
+    )
+    {
+        foreach (var p in passage is { } given ? new[] { given } : new[] { 2, 1, 0 })
+        {
+            var axis =
+                p == 2 ? Vector3I.Backward
+                : p == 1 ? Vector3I.Up
+                : Vector3I.Right;
+            var lo = new Vector3I(int.MaxValue);
+            var hi = new Vector3I(int.MinValue);
+            foreach (var kv in marks)
+            {
+                if (Sealed(kv.Value, axis) || Sealed(kv.Value, -axis))
+                    continue;
+                lo = Vector3I.Min(lo, kv.Key);
+                hi = Vector3I.Max(hi, kv.Key);
+            }
+            if (lo.X <= hi.X)
+                return Of(size, gridSize, p, lo, hi, upward);
+        }
+        return null;
+    }
+
+    private static Doorway Of(
+        Vector3I size,
+        float gridSize,
+        int p,
+        Vector3I lo,
+        Vector3I hi,
+        bool upward
+    )
+    {
+        var min = ((Vector3)lo - (Vector3)size / 2) * gridSize;
+        var max = ((Vector3)(hi + 1) - (Vector3)size / 2) * gridSize;
+        var mid = (min.GetDim(p) + max.GetDim(p)) / 2;
+        min.SetDim(p, mid - Doors.Thickness / 2);
+        max.SetDim(p, mid + Doors.Thickness / 2);
+        var box = new BoundingBox(min, max);
+        if (upward)
+            return new Doorway(box, p, 1, 1);
+        if (p == 2)
+            return new Doorway(box, p, 0, 0);
+        for (var a = 0; a < 3; a++)
+        {
+            if (a == p)
+                continue;
+            if (Dim(lo, a) > 0)
+                return new Doorway(box, p, a, -1);
+            if (Dim(hi, a) < Dim(size, a) - 1)
+                return new Doorway(box, p, a, 1);
+        }
+        return new Doorway(box, p, p == 0 ? 2 : 0, 0);
+    }
+
+    private static int Dim(Vector3I v, int axis) =>
+        axis == 0 ? v.X
+        : axis == 1 ? v.Y
+        : v.Z;
+
+    private static bool Sealed(
+        Dictionary<Vector3I, MyCubeBlockDefinition.MyCubePressurizationMark> faces,
+        Vector3I direction
+    ) =>
+        faces.TryGetValue(direction, out var mark)
+        && mark == MyCubeBlockDefinition.MyCubePressurizationMark.PressurizedAlways;
 }
 
 /// <summary>
@@ -26,10 +134,11 @@ internal enum DoorMotion
 /// doorway by how much of it is covered and where, every tick, so a door
 /// muffles by how far it is open and its motion costs no geometry rebuild.
 ///
-/// A door's doorway is its block's X by Y face, thin across Z, the way the
-/// game's doors face. Only doors whose grid is aligned with the acoustic
-/// frame are objects (the engine's boxes are axis-aligned); the others stay
-/// in the static geometry, a box while closed (<see cref="GeometryBuilder"/>).
+/// A door's doorway is where the game lets air through it when open
+/// (<see cref="Doorway.Of"/>). Only doors whose grid is aligned with the
+/// acoustic frame are objects (the engine's boxes are axis-aligned); the
+/// others stay in the static geometry, a box while closed, and so do doors
+/// without a doorway, always (<see cref="GeometryBuilder"/>).
 /// </summary>
 internal sealed class Doors
 {
@@ -88,24 +197,57 @@ internal sealed class Doors
             ? AcousticMaterial.HeavyDoor
             : AcousticMaterial.Door;
 
-    public static DoorMotion Motion(MyCubeBlock door) =>
-        door is MyAirtightHangarDoor ? DoorMotion.Upward : DoorMotion.Sideways;
+    private static readonly Dictionary<MyCubeBlockDefinition, Doorway?> doorways = new();
 
-    public static int LeafCount(DoorMotion motion) => motion == DoorMotion.Sideways ? 2 : 1;
+    /// <summary>The axis the game lets air through a door along (internal, 1.208 on); null where it has none.</summary>
+    private static readonly Func<MyDoorBase, Vector3D> passageAxis =
+        typeof(MyDoorBase)
+            .GetProperty("PassageAxis", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.GetMethod?.CreateDelegate(typeof(Func<MyDoorBase, Vector3D>))
+        as Func<MyDoorBase, Vector3D>;
+
+    /// <summary>The door's doorway (see <see cref="Doorway.Of"/>); null if it never opens a way through.</summary>
+    public static Doorway? DoorwayOf(MyDoorBase door)
+    {
+        var def = door.BlockDefinition;
+        if (doorways.TryGetValue(def, out var doorway))
+            return doorway;
+        // A door that only turns its parts (a rotary airlock) has no straight way through
+        doorway =
+            door is MyAdvancedDoor advanced
+            && advanced.BlockDefinition is MyAdvancedDoorDefinition { OpeningSequence: { } seq }
+            && seq.All(o =>
+                o.Move == MyObjectBuilder_AdvancedDoorDefinition.Opening.MoveType.Rotate
+            )
+                ? null
+                : Doorway.Of(
+                    def.Size,
+                    MyDefinitionManager.Static.GetCubeSize(def.CubeSize),
+                    passageAxis?.Invoke(door) is { } a
+                        ? (
+                            a.X != 0 ? 0
+                            : a.Y != 0 ? 1
+                            : 2
+                        )
+                        : null,
+                    def.IsCubePressurized,
+                    door is MyAirtightHangarDoor
+                );
+        doorways[def] = doorway;
+        return doorway;
+    }
 
     /// <summary>
-    /// The door's leaves in frame coordinates (game axes), for a door block
-    /// of half extents <paramref name="half"/> placed by
-    /// <paramref name="blockToFrame"/>: per leaf its part of the doorway into
-    /// <paramref name="apertures"/> and the box it covers of it into
-    /// <paramref name="leaves"/>. Sideways the doorway's halves each keep
-    /// their outer end covered, the gap opening in the middle; upward the
-    /// whole doorway keeps its top. Returns the number of leaves, 0 if the
-    /// block is not aligned with the frame.
+    /// The door's leaves in frame coordinates (game axes), for its
+    /// <paramref name="doorway"/> placed by <paramref name="blockToFrame"/>:
+    /// per leaf its part of the doorway into <paramref name="apertures"/>
+    /// and the box it covers of it into <paramref name="leaves"/>. Two
+    /// leaves each keep their outer end covered, the gap opening in the
+    /// middle; one leaf keeps its end of the doorway. Returns the number of
+    /// leaves, 0 if the block is not aligned with the frame.
     /// </summary>
     public static int Boxes(
-        Vector3 half,
-        DoorMotion motion,
+        in Doorway doorway,
         float openRatio,
         in MatrixD blockToFrame,
         BoundingBox[] apertures,
@@ -116,19 +258,28 @@ internal sealed class Doors
             return 0;
         var m = (Matrix)blockToFrame;
         var r = MathHelper.Clamp(openRatio, 0f, 1f);
-        var lo = new Vector3(-half.X, -half.Y, -Thickness / 2);
-        var hi = new Vector3(half.X, half.Y, Thickness / 2);
-        if (motion == DoorMotion.Upward)
+        var (lo, hi, s) = (doorway.Box.Min, doorway.Box.Max, doorway.Slide);
+        var length = hi.GetDim(s) - lo.GetDim(s);
+        if (doorway.Keep != 0)
         {
             apertures[0] = Placed(lo, hi, m);
-            leaves[0] = Placed(new Vector3(lo.X, lo.Y + 2 * half.Y * r, lo.Z), hi, m);
+            if (doorway.Keep > 0)
+                lo.SetDim(s, lo.GetDim(s) + length * r);
+            else
+                hi.SetDim(s, hi.GetDim(s) - length * r);
+            leaves[0] = Placed(lo, hi, m);
             return 1;
         }
-        var middle = new Vector3(0, hi.Y, hi.Z);
-        apertures[0] = Placed(lo, middle, m);
-        leaves[0] = Placed(lo, new Vector3(-half.X * r, hi.Y, hi.Z), m);
-        apertures[1] = Placed(new Vector3(0, lo.Y, lo.Z), hi, m);
-        leaves[1] = Placed(new Vector3(half.X * r, lo.Y, lo.Z), hi, m);
+        var mid = lo.GetDim(s) + length / 2;
+        var (midHi, midLo, leafHi, leafLo) = (hi, lo, hi, lo);
+        midHi.SetDim(s, mid);
+        midLo.SetDim(s, mid);
+        leafHi.SetDim(s, mid - length / 2 * r);
+        leafLo.SetDim(s, mid + length / 2 * r);
+        apertures[0] = Placed(lo, midHi, m);
+        leaves[0] = Placed(lo, leafHi, m);
+        apertures[1] = Placed(midLo, hi, m);
+        leaves[1] = Placed(leafLo, hi, m);
         return 2;
     }
 
@@ -164,8 +315,9 @@ internal sealed class Doors
                 continue;
             foreach (var door in grid.GetFatBlocks<MyDoorBase>())
             {
-                // a parachute hatch is a MyDoorBase too, but no IMyDoor
-                if (door is not IMyDoor)
+                // a parachute hatch is a MyDoorBase too, but no IMyDoor; a
+                // door without a doorway is a wall in the static geometry
+                if (door is not IMyDoor || DoorwayOf(door) == null)
                     continue;
                 var at = Vector3D.Transform(Center(door), grid.PositionComp.WorldMatrixRef);
                 var d = Vector3D.Distance(at, listener);
@@ -179,7 +331,7 @@ internal sealed class Doors
         var leafCount = 0;
         foreach (var (door, _) in found)
         {
-            leafCount += LeafCount(Motion(door));
+            leafCount += DoorwayOf(door).Value.Leaves;
             if (leafCount > MaxLeaves)
                 break;
             wanted.Add(door);
@@ -282,8 +434,7 @@ internal sealed class Doors
         door.Orientation.GetMatrix(out var toGrid);
         toGrid.Translation = Center(door);
         var toFrame = frame.Transform((MatrixD)toGrid * door.CubeGrid.PositionComp.WorldMatrixRef);
-        var half = (Vector3)door.BlockDefinition.Size * door.CubeGrid.GridSize / 2;
-        return Boxes(half, Motion(door), ((IMyDoor)door).OpenRatio, toFrame, apertures, boxes);
+        return Boxes(DoorwayOf(door).Value, ((IMyDoor)door).OpenRatio, toFrame, apertures, boxes);
     }
 
     /// <summary>The middle of the door's cells, in its grid's coordinates (m).</summary>

@@ -18,6 +18,10 @@
       <HintPath>$(Bin64Dir)VRage.Game.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="Sandbox.Game">
+      <HintPath>$(Bin64Dir)Sandbox.Game.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <!-- Where the game assemblies and the native library are, read at run time -->
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>Bin64</_Parameter1>

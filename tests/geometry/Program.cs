@@ -8,8 +8,10 @@ using System.Runtime.Loader;
 using System.Text;
 using System.Threading;
 using ClientPlugin.Audio;
+using Sandbox.Definitions;
 using VRage.Game;
 using VRageMath;
+using Mark = Sandbox.Definitions.MyCubeBlockDefinition.MyCubePressurizationMark;
 
 // Offline checks of the shapes blocks occlude with (SE-2867), with the game's
 // assemblies from Bin64 and the native library from native/raytraced-audio:
@@ -184,10 +186,150 @@ internal static class Program
         }
     }
 
+    /// <summary>
+    /// The game's airtightness marks of a door block of <paramref name="size"/>
+    /// cells: per cell and direction <paramref name="face"/> on the block's
+    /// outside, not sealed inside it (as MyCubeBlockDefinition makes them).
+    /// </summary>
+    private static Dictionary<Vector3I, Dictionary<Vector3I, Mark>> Marks(
+        Vector3I size,
+        Func<Vector3I, Vector3I, Mark> face
+    )
+    {
+        var marks = new Dictionary<Vector3I, Dictionary<Vector3I, Mark>>();
+        foreach (var cell in Vector3I.EnumerateRange(Vector3I.Zero, size))
+        {
+            var faces = marks[cell] = new Dictionary<Vector3I, Mark>();
+            foreach (var d in Base6Directions.IntDirections)
+            {
+                var next = cell + d;
+                var outside =
+                    next.X < 0
+                    || next.Y < 0
+                    || next.Z < 0
+                    || next.X >= size.X
+                    || next.Y >= size.Y
+                    || next.Z >= size.Z;
+                faces[d] = outside ? face(cell, d) : Mark.NotPressurized;
+            }
+        }
+        return marks;
+    }
+
+    /// <summary>The doorways of a sliding door (frame on its front and back), a hangar door (open front and back), a hatch (the top of one of its two cells opens) and their checks; the passage axes are the game's (MyDoorBase.PassageAxis).</summary>
+    private static (string name, Doorway doorway)[] Doorways()
+    {
+        var h = LargeGrid / 2;
+        var t = Doors.Thickness / 2;
+        var slide = Doorway.Of(
+            new Vector3I(1, 1, 1),
+            LargeGrid,
+            2,
+            Marks(
+                new Vector3I(1, 1, 1),
+                (_, d) => d.Z != 0 ? Mark.NotPressurized : Mark.PressurizedAlways
+            ),
+            upward: false
+        );
+        var hangar = Doorway.Of(
+            new Vector3I(1, 3, 1),
+            LargeGrid,
+            2,
+            Marks(
+                new Vector3I(1, 3, 1),
+                (_, d) => d.Z != 0 ? Mark.NotPressurized : Mark.PressurizedAlways
+            ),
+            upward: true
+        );
+        var hatch = Doorway.Of(
+            new Vector3I(2, 1, 1),
+            LargeGrid,
+            1,
+            Marks(
+                new Vector3I(2, 1, 1),
+                (c, d) =>
+                    c.X == 1 && d == Vector3I.Up ? Mark.PressurizedClosed
+                    // its sides only half covered: open along Z too, by the marks alone
+                    : c.X == 1 && d != Vector3I.Right ? Mark.NotPressurized
+                    : Mark.PressurizedAlways
+            ),
+            upward: false
+        );
+        // A rotary airlock is sealed all round; its corner variant open on two sides, but no way straight through
+        var rotary = Doorway.Of(
+            new Vector3I(1, 1, 1),
+            LargeGrid,
+            2,
+            Marks(new Vector3I(1, 1, 1), (_, _) => Mark.PressurizedAlways),
+            upward: false
+        );
+        var corner = Doorway.Of(
+            new Vector3I(1, 1, 1),
+            LargeGrid,
+            2,
+            Marks(
+                new Vector3I(1, 1, 1),
+                (_, d) =>
+                    d == Vector3I.Backward || d == Vector3I.Left
+                        ? Mark.NotPressurized
+                        : Mark.PressurizedAlways
+            ),
+            upward: false
+        );
+
+        Console.WriteLine("Doorways from the game's airtightness marks:");
+        void Expect(string name, Doorway? w, BoundingBox box, int passage, int slide, int keep)
+        {
+            Check(w != null, $"{name}: has a doorway");
+            var d = w.Value;
+            Check(
+                Vector3.Distance(d.Box.Min, box.Min) < 1e-4f
+                    && Vector3.Distance(d.Box.Max, box.Max) < 1e-4f,
+                $"{name}: doorway {d.Box}, expected {box}"
+            );
+            Check(
+                (d.Passage, d.Slide, d.Keep) == (passage, slide, keep),
+                $"{name}: passage {d.Passage} slide {d.Slide} keep {d.Keep}, expected {passage} {slide} {keep}"
+            );
+            Console.WriteLine(
+                $"  {name}: {d.Box}, passage {"XYZ"[d.Passage]}, leaves along {"XYZ"[d.Slide]}"
+            );
+        }
+        Expect(
+            "sliding door",
+            slide,
+            new BoundingBox(new Vector3(-h, -h, -t), new Vector3(h, h, t)),
+            2,
+            0,
+            0
+        );
+        Expect(
+            "hangar door",
+            hangar,
+            new BoundingBox(new Vector3(-h, -3 * h, -t), new Vector3(h, 3 * h, t)),
+            2,
+            1,
+            1
+        );
+        // The open cell is the second along X; the leaf slides back over the first
+        Expect(
+            "hatch",
+            hatch,
+            new BoundingBox(new Vector3(0, -t, -h), new Vector3(2 * h, t, h)),
+            1,
+            0,
+            -1
+        );
+        Check(rotary == null, "rotary airlock: no doorway, a wall");
+        Check(corner == null, "rotary airlock corner: no doorway, a wall");
+        Console.WriteLine("  rotary airlock and its corner: no doorway");
+        return new[] { ("sliding", slide.Value), ("hangar", hangar.Value), ("hatch", hatch.Value) };
+    }
+
     private static void DoorBoxes()
     {
-        Console.WriteLine("Door leaves, all 24 orientations, both motions, open 0 to 1:");
-        var half = new Vector3(2.5f, 1.25f, 1.25f);
+        var doorways = Doorways();
+        Console.WriteLine("Door leaves, all 24 orientations, three doorways, open 0 to 1:");
         var at = new Vector3(3, -2, 7);
         var apertures = new BoundingBox[2];
         var leaves = new BoundingBox[2];
@@ -196,24 +338,39 @@ internal static class Program
         {
             o.GetMatrix(out var rotation);
             var m = (MatrixD)(rotation * Matrix.CreateTranslation(at));
-            var right = Vector3.TransformNormal(Vector3.Right, rotation);
-            var up = Vector3.TransformNormal(Vector3.Up, rotation);
-            var back = Vector3.TransformNormal(Vector3.Backward, rotation);
-            foreach (var motion in new[] { DoorMotion.Sideways, DoorMotion.Upward })
+            Vector3 Along(int axis) =>
+                Vector3.TransformNormal(
+                    axis == 0 ? Vector3.Right
+                        : axis == 1 ? Vector3.Up
+                        : Vector3.Backward,
+                    rotation
+                );
+            foreach (var (name, w) in doorways)
             foreach (var r in new[] { 0f, 0.25f, 0.5f, 0.9f, 1f })
             {
-                var what = $"{o} {motion} open {r}";
-                var n = Doors.Boxes(half, motion, r, m, apertures, leaves);
-                Check(n == Doors.LeafCount(motion), $"{what}: aligned, {n} leaves");
+                var what = $"{o} {name} open {r}";
+                var n = Doors.Boxes(w, r, m, apertures, leaves);
+                Check(n == w.Leaves, $"{what}: aligned, {n} leaves");
+                var placed = new BoundingBox(
+                    Vector3.Transform(w.Box.Min, m),
+                    Vector3.Transform(w.Box.Max, m)
+                );
+                placed = new BoundingBox(
+                    Vector3.Min(placed.Min, placed.Max),
+                    Vector3.Max(placed.Min, placed.Max)
+                );
                 var doorway = apertures[0];
                 var covered = 0f;
+                var (slide, length) = (Along(w.Slide), w.Box.Size.GetDim(w.Slide));
                 for (var i = 0; i < n; i++)
                 {
                     var (aperture, leaf) = (apertures[i], leaves[i]);
                     doorway = BoundingBox.CreateMerged(doorway, aperture);
                     Check(
-                        Math.Abs(Vector3.Dot(aperture.Size, Abs(back)) - Doors.Thickness) < 1e-4f,
-                        $"{what}: leaf {i}'s doorway {aperture.Size} thin across Z"
+                        Math.Abs(
+                            Vector3.Dot(aperture.Size, Abs(Along(w.Passage))) - Doors.Thickness
+                        ) < 1e-4f,
+                        $"{what}: leaf {i}'s doorway {aperture.Size} thin across the passage"
                     );
                     Check(
                         aperture.Contains(leaf) == ContainmentType.Contains,
@@ -222,26 +379,22 @@ internal static class Program
                     covered += leaf.Volume();
                     if (r == 1)
                         continue;
-                    // Where each leaf stays: sideways the outer ends, upward the top
-                    var (axis, center) =
-                        motion == DoorMotion.Upward
-                            ? (up, half.Y * r)
-                            : (right, (i == 0 ? -1 : 1) * half.X * (1 + r) / 2);
+                    // Where each leaf stays: two leaves the outer ends, one its end
+                    var center =
+                        w.Keep != 0
+                            ? w.Keep * length / 2 * r
+                            : (i == 0 ? -1 : 1) * length / 2 * (1 + r) / 2;
+                    var off = Vector3.Dot(leaf.Center - placed.Center, slide);
                     Check(
-                        Math.Abs(Vector3.Dot(leaf.Center - at, axis) - center) < 1e-3f,
-                        $"{what}: leaf {i} at {Vector3.Dot(leaf.Center - at, axis)}, expected {center}"
+                        Math.Abs(off - center) < 1e-3f,
+                        $"{what}: leaf {i} at {off}, expected {center}"
                     );
                 }
-                // Together the doorway is the block's face, the leaves cover the closed share of it
-                var size = doorway.Size;
+                // Together the leaves' parts are the doorway, the leaves cover its closed share
                 Check(
-                    Math.Abs(Vector3.Dot(size, Abs(right)) - 2 * half.X) < 1e-4f
-                        && Math.Abs(Vector3.Dot(size, Abs(up)) - 2 * half.Y) < 1e-4f,
-                    $"{what}: doorway {size} spans the block's face"
-                );
-                Check(
-                    Vector3.Distance(doorway.Center, at) < 1e-4f,
-                    $"{what}: doorway at the block"
+                    Vector3.Distance(doorway.Min, placed.Min) < 1e-4f
+                        && Vector3.Distance(doorway.Max, placed.Max) < 1e-4f,
+                    $"{what}: doorway {doorway}, expected {placed}"
                 );
                 var share = covered / doorway.Volume();
                 Check(Math.Abs(share - (1 - r)) < 1e-3f, $"{what}: leaves cover {share}");
@@ -250,7 +403,7 @@ internal static class Program
         }
         var tilted = (MatrixD)(Matrix.CreateRotationY(0.1f) * Matrix.CreateTranslation(at));
         Check(
-            Doors.Boxes(half, DoorMotion.Sideways, 0, tilted, apertures, leaves) == 0,
+            Doors.Boxes(doorways[0].doorway, 0, tilted, apertures, leaves) == 0,
             "a door turned 6 degrees off the frame's axes is refused"
         );
         Console.WriteLine($"  {checks} placements checked");
@@ -309,8 +462,15 @@ internal static class Program
                         return;
                     }
                     var n = Doors.Boxes(
-                        new Vector3(h),
-                        DoorMotion.Sideways,
+                        new Doorway(
+                            new BoundingBox(
+                                new Vector3(-h, -h, -Doors.Thickness / 2),
+                                new Vector3(h, h, Doors.Thickness / 2)
+                            ),
+                            2,
+                            0,
+                            0
+                        ),
                         open,
                         blockToFrame,
                         apertures,

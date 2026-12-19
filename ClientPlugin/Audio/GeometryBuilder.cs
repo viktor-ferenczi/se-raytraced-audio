@@ -206,7 +206,11 @@ internal sealed class GeometryBuilder
         var n = 0;
         foreach (var block in grid.GetFatBlocks())
         {
-            if (block is IMyDoor door && door.Status == DoorStatus.Closed)
+            if (
+                block is IMyDoor door
+                && door.Status == DoorStatus.Closed
+                && Doors.DoorwayOf((MyDoorBase)block) != null
+            )
                 n++;
         }
         return n;
@@ -218,8 +222,12 @@ internal sealed class GeometryBuilder
         var def = block.BlockDefinition;
         if (block.FatBlock is IMyDoor door)
         {
-            // A closed door on a grid off the frame's axes fills its doorway
-            if (!staticDoors || door.Status != DoorStatus.Closed)
+            // A closed door on a grid off the frame's axes fills its
+            // doorway, a door without one (a rotary airlock) always
+            if (
+                Doors.DoorwayOf((MyDoorBase)block.FatBlock) != null
+                && (!staticDoors || door.Status != DoorStatus.Closed)
+            )
                 return null;
             return Doors.Material(block.FatBlock);
         }
