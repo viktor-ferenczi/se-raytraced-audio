@@ -21,7 +21,7 @@ namespace ClientPlugin.Audio;
 internal sealed class GeometryBuilder
 {
     // Boxes and convex pieces together
-    private const int MaxBoxes = 6000;
+    private const int MaxSolids = 6000;
     private const int TerrainSteps = 12;
 
     private static readonly int[] BoxTriangles =
@@ -264,7 +264,7 @@ internal sealed class GeometryBuilder
                 continue;
             foreach (var piece in pieces)
             {
-                if (Boxes + Shapes >= MaxBoxes)
+                if (Boxes + Shapes >= MaxSolids)
                     return;
                 AddHull(frame, toWorld, piece, material.Value);
             }
@@ -272,7 +272,7 @@ internal sealed class GeometryBuilder
 
         foreach (var kv in cells)
         {
-            if (Boxes + Shapes >= MaxBoxes)
+            if (Boxes + Shapes >= MaxSolids)
                 return;
             if (used.Contains(kv.Key))
                 continue;

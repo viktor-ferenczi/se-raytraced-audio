@@ -14,6 +14,7 @@ Options (environment):
     RIG_EXPECT_NATIVE=text         the native library path logged must contain this
     RIG_EXPECT_REFUSED=1           pass only if Pulsar refused the native asset's hash
                                    and the plugin never started
+    RIG_SE_REMOTE=folder           the se-remote client to use instead of ~/.claude/skills/se-remote
 
 Run from the workspace root (~/ws/se):
 
