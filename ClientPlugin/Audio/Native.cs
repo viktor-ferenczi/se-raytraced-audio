@@ -15,7 +15,7 @@ namespace ClientPlugin.Audio;
 internal static class Native
 {
     private const string Lib = "raytraced_audio";
-    public const uint AbiVersion = 4;
+    public const uint AbiVersion = 5;
 
     public static bool IsWindows => Path.DirectorySeparatorChar == '\\';
     public static string FileName => IsWindows ? "raytraced_audio.dll" : "libraytraced_audio.so";
@@ -173,6 +173,14 @@ internal static class Native
 
     [DllImport(Lib)]
     public static extern void ra_doppler(IntPtr ctx, float strength);
+
+    /// <summary>The share (0 to 1) of what a material reflects as measured that it reflects; the next geometry build takes it.</summary>
+    [DllImport(Lib)]
+    public static extern void ra_material_reflection(
+        IntPtr ctx,
+        uint materialPreset,
+        float reflection
+    );
 
     [DllImport(Lib)]
     public static extern void ra_geometry_begin(IntPtr ctx);

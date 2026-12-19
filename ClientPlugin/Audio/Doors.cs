@@ -416,6 +416,15 @@ internal sealed class Doors
             Remove(ctx, block);
     }
 
+    /// <summary>Drops every door from the engine; the next <see cref="Collect"/> adds them again (their materials changed).</summary>
+    public void Reset(IntPtr ctx)
+    {
+        gone.Clear();
+        gone.AddRange(tracked.Keys);
+        foreach (var door in gone)
+            Remove(ctx, door);
+    }
+
     private void Remove(IntPtr ctx, MyDoorBase block)
     {
         if (!tracked.TryGetValue(block, out var door))

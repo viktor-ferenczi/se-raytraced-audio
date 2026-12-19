@@ -84,6 +84,9 @@ internal sealed class GeometryBuilder
     public string Reason { get; private set; } = "";
     public int TerrainTriangles { get; private set; }
 
+    /// <summary>The next <see cref="Update"/> rebuilds (the materials changed).</summary>
+    public void Invalidate() => lastSignature = 0;
+
     /// <summary>Rebuilds and commits the geometry if it changed; returns true if it did.</summary>
     public bool Update(IntPtr ctx, AcousticFrame frame, Vector3D listener, float radius)
     {
