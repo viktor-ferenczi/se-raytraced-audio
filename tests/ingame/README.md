@@ -192,6 +192,34 @@ between two rooms at each open ratio. `cargo test --release
 door_closes_in_steps` in `native/raytraced-audio` checks the same with the
 engine alone.
 
+## Moving and standing still, CPU or GPU trace
+
+`motion.py` loads Octahedron Design offline, stands still in the Alpha Station
+lounge for 15 seconds, walks laps around it, stands still and walks again. The
+native library records every call and tick (`RAYTRACED_AUDIO_RECORD`) while a
+sampler reads the GPU's busy percentage and the game's VRAM, then
+`examples/replay.rs --analyze` splits the recording into moving and still
+phases and prints, for each: ticks a second, the tick's time, the gaps between
+ticks, the GPU walk's time, the exact frames, the game process's CPU use, the
+output callback's load and how much the captured level jumps between 10 ms
+windows.
+
+```bash
+RIG_LABEL=cpu RIG_GPU=0 uv run tests/ingame/motion.py
+RIG_LABEL=gpu RIG_GPU=1 uv run tests/ingame/motion.py
+```
+
+`RIG_LAPS` sets the laps per walk (3). `RIG_BIN64` passes `-bin64` to Pulsar
+when the game is not where Pulsar looks for it. Results go to
+`motion-<label>.json` and `.rec` in the instance's data folder.
+
+The recording plays back without the game: `cargo run --release --example
+replay -- motion-cpu.rec` replays it in real time through the C ABI with noise
+in place of each clip, by default only the looped voices
+(`REPLAY_LOOPS_ONLY=0` plays every voice). `COMPUTE=gpu` walks on the GPU,
+`QUALITY` and `TICK_HZ` override the recorded ones. Played noise has no music
+in it, so the level-jump numbers of a replay show the engine's own steps.
+
 ## Under Proton
 
 The Windows build runs in Pulsar Legacy under Proton. `acoustics.py` is the
@@ -300,3 +328,5 @@ checks that the locally built library was loaded.
 | `RAYTRACED_AUDIO_POSE_TRACE` | write the listener position sent each frame, with the time it was sent, to this file: the input of `native/raytraced-audio/examples/doppler.rs` |
 | `RAYTRACED_AUDIO_LOG_STATS=1` | log the statistics line every 300 frames, per-cue counters (started, taken over, heard, silent, inside the geometry), frame changes, rebuilds (with their boxes and convex shapes), the longest simulation tick, and the convex pieces read from each window or panel model's collision shapes |
 | `RAYTRACED_AUDIO_LOG_CUE` | with `LOG_STATS`, log every voice of the cues whose name contains this (or one of its comma-separated parts): where it started, its peak and how late it was first heard. Interface sounds that match are logged with the volume multiplier they got |
+| `RAYTRACED_AUDIO_GPU=1` or `0` | walk the early rays on the GPU or the CPU, whatever the "Trace on the GPU" option says |
+| `RAYTRACED_AUDIO_RECORD` | write every call into the native library and every simulation tick's timings to this file, for `examples/replay.rs` |

@@ -1,3 +1,17 @@
+diff --git a/crates/omg-gpu/Cargo.toml b/crates/omg-gpu/Cargo.toml
+index a2e39be..de7afbf 100644
+--- a/crates/omg-gpu/Cargo.toml
++++ b/crates/omg-gpu/Cargo.toml
+@@ -6,7 +6,8 @@ edition = "2021"
+ [dependencies]
+ omg-core = { path = "../omg-core" }
+ omg-scene = { path = "../../demo/scene", optional = true }
+-wgpu = "30.0.0"
++# no GL backend: the walk asks only for Vulkan, Direct3D 12 or Metal
++wgpu = { version = "30.0.0", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl", "webgpu"] }
+ bytemuck = { version = "1", features = ["derive"] }
+ pollster = "0.4"
+ 
 diff --git a/crates/omg-gpu/src/v3.rs b/crates/omg-gpu/src/v3.rs
 index 98bd64e..644ce2c 100644
 --- a/crates/omg-gpu/src/v3.rs
