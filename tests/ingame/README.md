@@ -87,7 +87,7 @@ With `RIG_SCENE=footsteps` the script walks 4 m back and forth on Earth in
 first person instead, and halves Your footsteps from 50 % and sets it to 0 %.
 Setting Characters to 0 % has to leave your own steps where they were. A
 setting's level is the median peak of its steps (about 120) from the plugin's
-voice meter, which reads ahead of the engine's ear: with footsteps alone the
+voice meter, which reads ahead of the ear adaptation: with footsteps alone the
 ear moves the capture's level by several dB from one setting to the next.
 The walk's speed and footing still move the median by up to 2 dB, so the
 tolerance here is 2.5 dB. Interface is
@@ -101,12 +101,38 @@ clip at full level and lowered it through the source's fader, which glides
 over about 20 ms, so a shot's crack played at full level whatever the slider
 said.
 
-The engine's ear adapts to loud scenes: above its comfortable band (about
+The ear adaptation lowers loud scenes: above its comfortable band (about
 80 dB SPL) it plays a level change at half its size, and its limiter caps
 the peaks. The held sources at 100 % are far louder than that, so the script
 sets the plugin's Loudness to its lowest, 0.05, and starts the grinder and the
 jetpack at 50 % and the rifle at 2 %. The rifle is still above the band at
 1 %, the lowest step, so its halving may measure anywhere from 3 to 6 dB.
+
+## Ear adaptation
+
+`ear.py` covers [SE-2862](https://tasks.cometworks.se/tasks/SE-2862). On Earth
+the character gets out of the cockpit, stands still for 30 s, walks 4 m back
+and forth in first person for 20 s, then stands for another 30 s in third
+person and runs a grinder held up to the sky for 4 s. The game's own mix
+(Remote's `--audio-file`) and the plugin's capture are summed, so the numbers
+are the whole mix the player hears, in dBFS: the footsteps (the median of
+the loudest 50 ms of each half second) in the first 3 s and the last 10 s of
+the walk, the level before the walk, and the grinder in its first 0.5 s and
+from 2.5 to 3.5 s. It writes them, with the events' frames in each WAV, to
+`ear-<case>.json` in the appdata folder.
+
+`RIG_CASE` names the run, `RIG_PLUGIN_OFF=1` records the game alone and
+`RIG_EAR=on,cut,boost` (like `0,12,0`) writes the ear settings into the
+plugin's config. The small ship by the station sometimes runs its reactors:
+their hum, about -30 dBFS in the plugin's capture, then sits under the
+footsteps. Compare runs with the same level before the walk.
+
+The native library's `ear_levels` test measures the same two things without
+the game, in a box room, against the ear off:
+
+```bash
+cargo test --release ear_levels -- --ignored --nocapture
+```
 
 ## One-time setup
 
