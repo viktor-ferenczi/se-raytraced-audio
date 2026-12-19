@@ -377,6 +377,7 @@ pub(crate) mod tests {
         }
         files.sort();
         let (mut decoded, mut compared, mut worst) = ([0usize; 2], 0usize, f64::INFINITY);
+        let mut silent = 0usize;
         let mut failures = Vec::new();
         for p in &files {
             let file = std::fs::read(p).unwrap();
@@ -398,6 +399,9 @@ pub(crate) mod tests {
                 }
             };
             decoded[(tag == FORMAT_XWMA) as usize] += 1;
+            if pcm.iter().all(|s| s.abs() < 1e-6) {
+                silent += 1;
+            }
             let Some(dir) = &reference else { continue };
             let name = p
                 .strip_prefix(&root)
@@ -432,7 +436,7 @@ pub(crate) mod tests {
             compared += 1;
         }
         println!(
-            "ADPCM {} xWMA {} decoded, {compared} compared with FFmpeg, worst SNR {worst:.1} dB, {} failures",
+            "ADPCM {} xWMA {} decoded ({silent} silent), {compared} compared with FFmpeg, worst SNR {worst:.1} dB, {} failures",
             decoded[0],
             decoded[1],
             failures.len()

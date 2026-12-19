@@ -139,7 +139,16 @@ def launch(slot: dict, env: dict, console) -> subprocess.Popen:
         ):
             if env.get(key, "").startswith("/"):
                 env[key] = win(env[key])
+        # Media paths as Steam sets them: Proton's media converter then hands out
+        # its silent placeholder for WMA, which it has no decoder for
+        media = PROTON_PREFIX / "fozmediav1"
+        media.mkdir(exist_ok=True)
+        for name in ("transcoded_audio.foz", "transcoded_video.foz"):
+            if not (media / name).exists():
+                (media / name).write_bytes(b"\x81FOSSILIZEDB\x00\x00\x00\x06")
         env.update(
+            STEAM_COMPAT_MEDIA_PATH=str(media),
+            STEAM_COMPAT_TRANSCODED_MEDIA_PATH=str(media),
             STEAM_COMPAT_PROTON=str(PROTON_DIR),
             STEAM_COMPAT_DATA_PATH=str(PROTON_PREFIX),
             STEAM_COMPAT_CLIENT_INSTALL_PATH=str(Path.home() / ".steam/steam"),
@@ -147,6 +156,8 @@ def launch(slot: dict, env: dict, console) -> subprocess.Popen:
             SteamGameId="244850",
             DISPLAY=os.environ.get("RIG_DISPLAY", ":1"),
             WINEDEBUG="-all",
+            # No vsync, so the frame time is the game's, not the display's
+            DXVK_CONFIG="dxgi.syncInterval = 0",
         )
         env.pop("WAYLAND_DISPLAY", None)
         if os.environ.get("RIG_BIN64") and os.environ["RIG_BIN64"].startswith("/"):

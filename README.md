@@ -43,6 +43,8 @@ library.
   game keeps its `.xwm` sounds compressed, MS ADPCM (the tool, reactor and rotor
   loops among them) or xWMA (impacts, missiles, small doors). The native library
   decodes them: ADPCM itself, xWMA with the WMA decoder of Media Foundation.
+  Valve's Proton has no WMA decoder and gives xWMA sounds as silence, to the
+  game and the plugin alike; a wave that decodes to nothing stays with the game.
 - The engine uses omg-audio's parametric late reverb (its v6 to v6.3 flags)
   instead of the default averaged one, so the sound settles in a few hundredths
   of a second after you step into another room, not in half a second.

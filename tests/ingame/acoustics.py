@@ -10,7 +10,7 @@ stations 20 m apart, each with a battery:
     free   the sound block and battery on a bare floor slab, no walls
     xwma   open room whose sound block plays SoundBlockEnemyDetected, an
            xWMA wave the plugin decodes itself on Windows
-    adpcm  an artificial mass block on a floor slab, its hum an MS-ADPCM wave
+    adpcm  a ship grinder on a floor slab, its idle loop an MS-ADPCM wave
 
 It measures the plugin's capture:
 
@@ -20,15 +20,22 @@ It measures the plugin's capture:
                spot on the free slab: the room at least 3 dB louder, and its
                tail after the sound stops at least 0.1 s longer (the time
                until the level is 30 dB under what it was while playing)
-    decoding   the xWMA alert heard (over -60 dBFS), the artificial mass at
-               least 10 dB louder on than off, and no "not decoded" line
+    decoding   the xWMA alert heard (over -60 dBFS), the grinder at least
+               10 dB louder on than off, and no "not decoded" line. Under
+               Proton only the grinder counts: Proton has no WMA decoder and
+               gives every xWMA wave, the game's own included, as silence or
+               nothing (its media converter's placeholder)
     frame time perf_health frame times for 30 s inside the open room with the
                alert playing
 
 and fails if the plugin was disabled by an error or the game went away.
 
     RIG_PLUGIN_OFF=1  the plugin's Enabled is false: only the frame time is
-                      measured, as the baseline (label "off")
+                      measured, as the baseline (label "off"), and the game's
+                      own mix if RIG_GAME_MONITOR is set
+    RIG_GAME_MONITOR  a PulseAudio source with the game's output, such as
+                      auto_null.monitor: the plugin-off run records the game's
+                      own level of the PCM alert, the xWMA alert and the grinder
     RIG_LABEL=name    results go to <appdata>/acoustics-<name>.json (default
                       "on", or "off"); a run with the plugin on prints the
                       frame time against acoustics-off.json when there is one
@@ -44,8 +51,10 @@ and the rest; setup in README.md). Run from the workspace root:
 import json
 import math
 import os
+import re
 import statistics
 import struct
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -57,13 +66,14 @@ from shapes import block, frames, level, stage_world  # noqa: E402
 
 PLUGIN_OFF = os.environ.get("RIG_PLUGIN_OFF") == "1"
 LABEL = os.environ.get("RIG_LABEL", "off" if PLUGIN_OFF else "on")
+GAME_MONITOR = os.environ.get("RIG_GAME_MONITOR")
 STATIONS = ["shut", "open", "free", "xwma", "adpcm"]
 SPACING = 8  # cells
 FRONT = 4  # the rooms' front wall z
 STAND = 8  # the listener's cell z in front of a room, 10 m from the door
 EAR_UP = 0.35
 GRID = 2.5
-SOUND = (1, 1, 1)  # sound block, or the artificial mass, from the station's x0
+SOUND = (1, 1, 1)  # sound block, or the grinder (1x1x2 cells), from the station's x0
 BATTERY = (3, 1, 1)
 INSIDE = (3, 1, 3)  # the ear's cell in the room or on the slab, 7 m from SOUND
 TAIL_DB = 30
@@ -116,9 +126,9 @@ def blueprint() -> str:
         if name == "adpcm":
             blocks.append(
                 block(
-                    "VirtualMassLarge",
+                    "LargeShipGrinder",
                     (x0 + SOUND[0], SOUND[1], SOUND[2]),
-                    kind="VirtualMass",
+                    kind="ShipGrinder",
                     extra="<Enabled>false</Enabled>",
                 )
             )
@@ -175,6 +185,30 @@ def tail_seconds(capture: Path, stop_frame: int) -> float:
     return (last - stop_frame) / rate
 
 
+def wav_level(path: Path, skip_s: float = 0.5) -> float:
+    """RMS in dBFS of a float32 stereo WAV after its first skip_s seconds."""
+    data = path.read_bytes() if path.exists() else b""
+    if len(data) <= 44:
+        return -200.0
+    rate = struct.unpack_from("<I", data, 24)[0]
+    start = 44 + int(skip_s * rate) * 8
+    count = max(0, (len(data) - start) // 4)
+    samples = struct.unpack_from(f"<{count}f", data, start)
+    energy = sum(v * v for v in samples) / max(1, len(samples))
+    return 10 * math.log10(max(energy, 1e-20))
+
+
+def record_game(path: Path) -> subprocess.Popen:
+    """Records the game's own output from RIG_GAME_MONITOR."""
+    return subprocess.Popen(
+        ["parecord", "-d", GAME_MONITOR, "--format=float32le", "--rate=48000"]
+        + ["--channels=2", "--file-format=wav", str(path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def write_config() -> None:
     storage = DATA / "Storage"
     storage.mkdir(parents=True, exist_ok=True)
@@ -205,7 +239,7 @@ def main() -> int:
         RAYTRACED_AUDIO_NULL_OUTPUT="1",
         RAYTRACED_AUDIO_CAPTURE=str(capture),
         RAYTRACED_AUDIO_LOG_STATS="1",
-        RAYTRACED_AUDIO_LOG_CUE="Alert2,EnemyDetected,ArtMass",
+        RAYTRACED_AUDIO_LOG_CUE="Alert2,EnemyDetected,LrgGrind",
     )
     console = open(DATA / "rig-console.log", "w")
     game = launch(slot, env, console)
@@ -305,8 +339,12 @@ def main() -> int:
 
             ear_at(at("xwma", (2, 1, STAND)))
             decoding = {"xwma": play_level("xwma")}
-            print(f"  xWMA alert: {decoding['xwma']:7.1f} dBFS", flush=True)
-            ear_at(at("adpcm", (1, 1, 3)))
+            print(
+                f"  xWMA alert: {decoding['xwma']:7.1f} dBFS"
+                + (" (Proton: WMA not decodable, see above)" if PROTON else ""),
+                flush=True,
+            )
+            ear_at(at("adpcm", INSIDE))
             a = frames(capture)
             time.sleep(3)
             decoding["adpcm_off"] = level(capture, a, frames(capture))
@@ -318,11 +356,36 @@ def main() -> int:
             api.set_enabled(grid, at("adpcm", SOUND), False)
             time.sleep(2)
             print(
-                f"  artificial mass (ADPCM): off {decoding['adpcm_off']:7.1f}, "
+                f"  ship grinder (ADPCM): off {decoding['adpcm_off']:7.1f}, "
                 f"on {decoding['adpcm_on']:7.1f} dBFS",
                 flush=True,
             )
             result["decoding"] = decoding
+
+        if PLUGIN_OFF and GAME_MONITOR:
+            game_mix = {}
+            for name, label in (("open", "pcm"), ("xwma", "xwma"), ("adpcm", "adpcm")):
+                ear_at(at(name, INSIDE if name == "adpcm" else (2, 1, STAND)))
+                wav = DATA / f"game-{label}.wav"
+                wav.unlink(missing_ok=True)
+                rec = record_game(wav)
+                if name == "adpcm":
+                    api.set_enabled(grid, at(name, SOUND), True)
+                else:
+                    api.apply_action(grid, at(name, SOUND), "PlaySound")
+                time.sleep(5)
+                rec.terminate()
+                rec.wait(timeout=10)
+                if name == "adpcm":
+                    api.set_enabled(grid, at(name, SOUND), False)
+                else:
+                    api.apply_action(grid, at(name, SOUND), "StopSound")
+                time.sleep(2)
+                game_mix[label] = wav_level(wav, skip_s=1.5)
+                print(
+                    f"  the game's own {label}: {game_mix[label]:7.1f} dBFS", flush=True
+                )
+            result["game_mix"] = game_mix
 
         ear_at(at("open", INSIDE))
         api.apply_action(grid, at("open", SOUND), "PlaySound")
@@ -365,7 +428,9 @@ def main() -> int:
     if not PLUGIN_OFF:
         if "engine started" not in text:
             failures.append("the engine did not start")
-        if "not decoded" in text:
+        # Under Proton xWMA (format 161) can't be decoded, see the docstring
+        undecoded = re.findall(r"wave format (\w+) not decoded", text)
+        if any(not (PROTON and f == "161") for f in undecoded):
             failures.append("a wave was not decoded (see the log lines)")
         o, e, d = result.get("occlusion"), result.get("echoes"), result.get("decoding")
         if not o or o["shut_against_open"] > -10:
@@ -380,10 +445,10 @@ def main() -> int:
             failures.append(
                 f"echoes: the room's tail only {e and round(e['tail_longer_s'], 2)} s longer"
             )
-        if not d or d["xwma"] < -60:
+        if not d or (d["xwma"] < -60 and not PROTON):
             failures.append(f"xWMA alert not heard ({d and round(d['xwma'], 1)} dBFS)")
         if not d or d["adpcm_on"] < d["adpcm_off"] + 10:
-            failures.append("the artificial mass hum (ADPCM) not heard")
+            failures.append("the ship grinder (ADPCM) not heard")
     if not result.get("frame", {}).get("samples"):
         failures.append("no frame time samples")
     off = DATA / "acoustics-off.json"
