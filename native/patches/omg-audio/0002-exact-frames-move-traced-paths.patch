@@ -1,0 +1,192 @@
+From d8cd07c6cf1a40aae8196696051df7cdb17f9d4a Mon Sep 17 00:00:00 2001
+From: Viktor Ferenczi <viktor@ferenczi.eu>
+Date: Sat, 19 Dec 2026 06:04:04 +0100
+Subject: [PATCH] Exact frames move the paths they don't re-solve with the
+ free-field arrival
+
+Between full ticks an exact frame re-solves the direct sound and the
+mirror chains and moves the free-field arrival (onset_s) on, but left
+the rest of the response (the traced bins, timed from that arrival) at
+the tick's delays. Each frame's block then had its echoes stand still
+while the arrival they are timed from moved, and jump at the next tick:
+a staircase delay, sidebands 20 Hz off the music a few meters from a
+jukebox, at every Doppler strength (SE-2876). They now move on with the
+arrival until the next tick traces them.
+---
+ crates/omg-audio/src/sim.rs               |   8 ++
+ crates/omg-audio/tests/fx_doppler_host.rs | 131 +++++++++++++++++++++-
+ 2 files changed, 138 insertions(+), 1 deletion(-)
+
+diff --git a/crates/omg-audio/src/sim.rs b/crates/omg-audio/src/sim.rs
+index 23d09c4..8e39d2c 100644
+--- a/crates/omg-audio/src/sim.rs
++++ b/crates/omg-audio/src/sim.rs
+@@ -1510,11 +1510,19 @@ impl Simulation {
+             let g = s.gain;
+             let onset_s = onsets[k];
+             let mut changed = s.block.onset_s != onset_s;
++            // the paths not solved again here (the traced response, its
++            // bins timed from the free-field arrival) move on with that
++            // arrival until the next tick traces them. Left where the tick
++            // put them, they stood still while it moved and jumped at each
++            // tick: a staircase delay, a warble at the tick rate (SE-2876).
++            let moved_s = if s.block.onset_s > 0.0 { onset_s - s.block.onset_s } else { 0.0 };
+             s.block.onset_s = onset_s;
+             for t in s.block.taps.iter_mut() {
+                 if let Some(n) = taps[k].iter().find(|n| n.key == t.key) {
+                     *t = Tap { gains: core::array::from_fn(|b| n.gains[b] * g), ..*n };
+                     changed = true;
++                } else {
++                    t.delay_s += moved_s;
+                 }
+             }
+             // v6.2: the estimated parts priced at the apertures as they
+diff --git a/crates/omg-audio/tests/fx_doppler_host.rs b/crates/omg-audio/tests/fx_doppler_host.rs
+index 68546d6..cb53765 100644
+--- a/crates/omg-audio/tests/fx_doppler_host.rs
++++ b/crates/omg-audio/tests/fx_doppler_host.rs
+@@ -17,7 +17,7 @@
+ //! Combined: omg-dsp tests/fx_doppler.rs `reflections_born_mid_motion_
+ //! stay_in_step` (a room's re-keying paths on one timeline).
+ 
+-use omg_audio::{clip, Config, Frame, Hrir, Mixer, Play, Simulation, SourceDesc, SPEED_OF_SOUND};
++use omg_audio::{clip, Config, Frame, Geometry, Hrir, Material, Mixer, Play, Simulation, SourceDesc, SPEED_OF_SOUND};
+ 
+ const SR: f32 = 48_000.0;
+ const BLOCK: usize = 256;
+@@ -303,3 +303,132 @@ fn doppler_stays_steady_under_the_threaded_engines_timing() {
+         }
+     }
+ }
++
++/// Power 15–60 Hz off F0 under the power within 12 Hz of it (dB), over
++/// the whole of `x`, Hann windowed: what a delay moving in steps at the
++/// tick rate (20 Hz) adds to a tone, beside the Doppler spread of a walk.
++fn tick_sidebands_db(x: &[f32]) -> f32 {
++    let n = x.len();
++    let w: Vec<f64> = x.iter().enumerate().map(|(i, &v)| v as f64 * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos())).collect();
++    let bin = SR as f64 / n as f64;
++    let power = |f: f64| {
++        let dw = std::f64::consts::TAU * f / SR as f64;
++        let (mut re, mut im) = (0.0, 0.0);
++        for (i, v) in w.iter().enumerate() {
++            re += v * (dw * i as f64).cos();
++            im -= v * (dw * i as f64).sin();
++        }
++        re * re + im * im
++    };
++    let band = |lo: f64, hi: f64| {
++        let mut p = 0.0;
++        let mut f = (lo / bin).ceil() * bin;
++        while f < hi {
++            p += power(f);
++            f += bin;
++        }
++        p
++    };
++    let f0 = F0 as f64;
++    let inside = band(f0 - 12.0, f0 + 12.0);
++    let outside = band(f0 - 60.0, f0 - 15.0) + band(f0 + 15.0, f0 + 60.0);
++    10.0 * (outside / inside).log10() as f32
++}
++
++/// A listener walking away from a 1 kHz loop at 3 m/s in a closed metal
++/// room (16 × 10 × 4 m), the mixer at Doppler `strength`, under the
++/// threaded engine's timing (`run_threaded`); with `exact` frames between
++/// the 20 Hz ticks, or the ticks alone. The tick-rate sidebands of the
++/// walk (`tick_sidebands_db`).
++fn walk_in_room(strength: f32, exact: bool) -> f32 {
++    const FRAME_HZ: f64 = 120.0;
++    const PHYSICS_HZ: f64 = 60.0;
++    const V: f32 = 3.0;
++    let secs = 3.5;
++    let cfg = Config { v6: true, v61: true, v62: true, v63: true, ..Config::default() }.engine();
++    let mut sim = Simulation::new(cfg);
++    let mut g = Geometry::new();
++    let metal = g.material(Material::METAL);
++    let (x1, y1, z1, t) = (16.0f32, 10.0f32, 4.0f32, 0.3f32);
++    for (lo, hi) in [
++        ([-t, -t, -t], [x1 + t, y1 + t, 0.0]),
++        ([-t, -t, z1], [x1 + t, y1 + t, z1 + t]),
++        ([-t, -t, 0.0], [0.0, y1 + t, z1]),
++        ([x1, -t, 0.0], [x1 + t, y1 + t, z1]),
++        ([0.0, -t, 0.0], [x1, 0.0, z1]),
++        ([0.0, y1, 0.0], [x1, y1 + t, z1]),
++    ] {
++        g.add_box(lo, hi, metal);
++    }
++    sim.set_geometry(g);
++    let src = sim.add_source(SourceDesc::at([1.5, 5.0, 1.2]));
++    let mut m = Mixer::new(SR, Hrir::none());
++    m.settle_ear();
++    m.set_doppler(strength);
++    let tone: Vec<f32> = (0..4800).map(|k| (std::f32::consts::TAU * F0 * k as f32 / SR).sin() * 0.5).collect();
++    // the listener stands 1.5 m from the source for a second, then walks
++    // away on 60 Hz physics steps, its pose stamped with the step
++    let pose = |f: u64| -> ([f32; 3], f64) {
++        let step = (f / 2) as f64 / PHYSICS_HZ;
++        ([3.0 + V * (step as f32 - 1.0).max(0.0), 5.0, 1.7], step)
++    };
++    let (mut frame, mut exact_k, mut tick_k) = (0u64, 0u64, 0u64);
++    let mut published: Option<Frame> = None;
++    let n = (secs * SR) as usize;
++    let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
++    let (mut b, mut started) = (0usize, false);
++    while b < n {
++        let cb = b as f64 / SR as f64;
++        loop {
++            let te = if exact { 0.0031 + exact_k as f64 / FRAME_HZ } else { f64::INFINITY };
++            let tt = 0.0091 + tick_k as f64 / 20.0;
++            let at = te.min(tt);
++            if at > cb {
++                break;
++            }
++            while (frame as f64 / FRAME_HZ) <= at {
++                let (p, step) = pose(frame);
++                sim.set_listener_at(p, std::f32::consts::PI, 0.0, 0.0, step);
++                frame += 1;
++            }
++            if tt <= te {
++                published = Some(sim.tick());
++                tick_k += 1;
++            } else {
++                if let Some(f) = sim.tick_exact() {
++                    published = Some(f);
++                }
++                exact_k += 1;
++            }
++        }
++        if let Some(f) = published.take() {
++            m.apply(&f);
++            if !started {
++                m.play(src, &clip(&tone), Play::LOOP);
++                started = true;
++            }
++        }
++        let e = (b + 512).min(n);
++        m.render(&mut l[b..e], &mut r[b..e]);
++        b = e;
++    }
++    tick_sidebands_db(&l[(1.5 * SR) as usize..])
++}
++
++/// Walking away from a jukebox in a station's room, the echoes must not
++/// warble at the tick rate. Between full ticks the exact frames re-solve
++/// the direct sound and the mirror chains and move the free-field arrival
++/// on, while the rest of the response (the traced bins, timed from that
++/// arrival) waits for the next tick. Left where they were, they stood
++/// still while the arrival they are timed from moved, then jumped at each
++/// tick: a staircase delay, sidebands 20 Hz off the music, at every
++/// Doppler strength (SE-2876). Moved on with the arrival, they add none
++/// over the ticks alone.
++#[test]
++fn echoes_between_ticks_move_on_with_the_free_field_arrival() {
++    for strength in [1.0f32, 0.35] {
++        let (ticks, frames) = (walk_in_room(strength, false), walk_in_room(strength, true));
++        eprintln!("strength {strength}: tick-rate sidebands {frames:.1} dB with exact frames, {ticks:.1} dB ticks alone");
++        assert!(frames < ticks + 3.0, "strength {strength}: exact frames add tick-rate sidebands: {frames:.1} dB against {ticks:.1} dB ticks alone");
++    }
++}
+-- 
+2.43.0
+
