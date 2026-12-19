@@ -280,15 +280,18 @@ internal sealed class Session : IDisposable
         if (!finished || voice.LoopClip != 0)
             Native.ra_stop(ctx, voice.Handle);
         lock (retiring)
-            retiring.Enqueue((voice.Source, Environment.TickCount64 + RetireMs));
+            retiring.Enqueue((voice.Source, NowMs + RetireMs));
     }
 
     /// <summary>How long a released voice's source stays: its start may wait for its first paths, then its sound rings out.</summary>
     private const long RetireMs = 2000;
 
+    // Environment.TickCount64 is missing on .NET Framework
+    private static long NowMs => Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency;
+
     private void RemoveRetired()
     {
-        var now = Environment.TickCount64;
+        var now = NowMs;
         lock (retiring)
         {
             while (retiring.Count > 0 && retiring.Peek().due <= now)

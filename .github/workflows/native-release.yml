@@ -3,12 +3,18 @@
 #
 # Run it by pushing a tag like native-0.1.0, or from the Actions tab with a tag
 # name (the tag is created on the selected commit). A tag with a hyphen after the
-# version (native-0.1.0-test.1) makes a pre-release.
+# version (native-0.1.0-test.1) makes a pre-release. A pull request that changes
+# the native code builds and tests it on both platforms and keeps the libraries
+# as workflow artifacts, without a release.
 name: Native release
 
 on:
   push:
     tags: ["native-*"]
+  pull_request:
+    paths:
+      - "native/**"
+      - ".github/workflows/native-release.yml"
   workflow_dispatch:
     inputs:
       tag:
@@ -30,11 +36,14 @@ jobs:
           - platform: Linux
             runner: ubuntu-22.04
             file: libraytraced_audio.so
-          # The Windows build comes here (SE-2818), for example:
-          # - platform: Windows
-          #   runner: windows-2022
-          #   file: raytraced_audio.dll
+          # MSVC with the C runtime linked in, so it needs no Visual C++ redistributable
+          - platform: Windows
+            runner: windows-2022
+            file: raytraced_audio.dll
+            rustflags: -C target-feature=+crt-static
     runs-on: ${{ matrix.runner }}
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
     defaults:
       run:
         shell: bash
@@ -58,6 +67,9 @@ jobs:
           cargo --version
           cargo build --release --locked
 
+      - name: Test
+        run: cargo test --release --locked
+
       - name: Check the shared libraries it needs
         if: matrix.platform == 'Linux'
         run: |
@@ -71,6 +83,22 @@ jobs:
               *) echo "::error::Unexpected dependency $so"; exit 1 ;;
             esac
           done
+
+      - name: Check the DLLs it needs
+        if: matrix.platform == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -find "**\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $needed = & $dumpbin /nologo /dependents "target\release\${{ matrix.file }}" |
+            Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
+          "NEEDED: $needed"
+          foreach ($dll in $needed) {
+            if ($dll -notmatch '^(kernel32|ntdll|ole32|oleaut32|combase|propsys|mmdevapi|mfplat|rpcrt4|userenv|ws2_32|bcrypt|bcryptprimitives|advapi32|user32|api-ms-win-[a-z0-9-]+)\.dll$') {
+              "::error::Unexpected dependency $dll"
+              exit 1
+            }
+          }
 
       - name: Hash
         run: |
@@ -88,6 +116,7 @@ jobs:
 
   release:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -107,9 +136,10 @@ jobs:
             for sum in dist/*.sha256; do
               read -r hash file < "$sum"
               file=${file#\*}
+              # Proton runs Pulsar Legacy, which wants the Windows library
               case "$file" in
                 *.so) platform=Linux ;;
-                *.dll) platform=Windows ;;
+                *.dll) platform="Windows;Proton" ;;
               esac
               echo "<Asset Name=\"Native\" Url=\"https://github.com/$repo/releases/download/$TAG/$file\" Sha256=\"$hash\" Placement=\"Bin\" Platforms=\"$platform\"/>"
             done

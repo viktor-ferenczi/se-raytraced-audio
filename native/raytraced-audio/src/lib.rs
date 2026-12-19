@@ -16,6 +16,7 @@
 // and mirrored in ClientPlugin/Audio/Native.cs.
 #![allow(clippy::missing_safety_doc)]
 
+mod decode;
 mod ear;
 
 use std::collections::HashMap;
@@ -35,7 +36,7 @@ use omg_audio::{
 };
 
 /// Bumped on every change of the exported functions or their meaning.
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 
 /// Frames rendered per mixer call: the granularity of loop starts.
 const BLOCK: usize = 256;
@@ -786,17 +787,72 @@ pub unsafe extern "C" fn ra_clip_create(
     } else {
         std::slice::from_raw_parts(samples, len as usize)
     };
-    with_game(ctx, 0, |g| {
-        let data = resample(input, rate, g.sample_rate);
-        let clip = omg_audio::clip(&data);
-        let power = ClipPower::of(&clip, g.sample_rate);
-        g.tx.send(Cmd::Power(clip.clone(), Box::new(power)))
-            .map_err(|_| "audio thread gone")?;
-        let h = g.next_clip;
-        g.next_clip = g.next_clip.wrapping_add(1).max(1);
-        g.clips.insert(h, clip);
-        Ok(h)
-    })
+    with_game(ctx, 0, |g| add_clip(g, input, rate))
+}
+
+fn add_clip(g: &mut Game, input: &[f32], rate: f32) -> Result<u32, String> {
+    let data = resample(input, rate, g.sample_rate);
+    let clip = omg_audio::clip(&data);
+    let power = ClipPower::of(&clip, g.sample_rate);
+    g.tx.send(Cmd::Power(clip.clone(), Box::new(power)))
+        .map_err(|_| "audio thread gone")?;
+    let h = g.next_clip;
+    g.next_clip = g.next_clip.wrapping_add(1).max(1);
+    g.clips.insert(h, clip);
+    Ok(h)
+}
+
+/// A clip from a compressed wave of the game, mixed to mono: MS ADPCM (format
+/// 2) anywhere, xWMA (0x161) on Windows only. `decoded_bytes` is an xWMA
+/// wave's decoded length, the last entry of its packet table (0: unknown).
+/// Returns 0 if the wave can't be decoded (see `ra_last_error`).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ra_clip_decode(
+    ctx: *mut Ctx,
+    format: u32,
+    channels: u32,
+    rate: u32,
+    avg_bytes_per_sec: u32,
+    block_align: u32,
+    decoded_bytes: u32,
+    data: *const u8,
+    len: u32,
+) -> u32 {
+    let data = if data.is_null() {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(data, len as usize)
+    };
+    let decoded = match format {
+        decode::FORMAT_ADPCM => decode::adpcm(data, channels as usize, block_align as usize),
+        decode::FORMAT_XWMA => decode::xwma(
+            data,
+            channels,
+            rate,
+            avg_bytes_per_sec,
+            block_align,
+            decoded_bytes,
+        ),
+        _ => Err(format!("wave format {format:#x} is not decoded")),
+    };
+    let samples = match decoded {
+        Ok(s) if !s.is_empty() && channels > 0 && rate > 0 => s,
+        Ok(_) => {
+            set_error(format!("wave format {format:#x}: nothing decoded"));
+            return 0;
+        }
+        Err(e) => {
+            set_error(e);
+            return 0;
+        }
+    };
+    let ch = channels as usize;
+    let mono: Vec<f32> = samples
+        .chunks_exact(ch)
+        .map(|f| f.iter().sum::<f32>() / ch as f32)
+        .collect();
+    with_game(ctx, 0, |g| add_clip(g, &mono, rate as f32))
 }
 
 #[no_mangle]

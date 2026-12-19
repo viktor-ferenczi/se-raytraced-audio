@@ -15,7 +15,7 @@ namespace ClientPlugin.Audio;
 internal static class Native
 {
     private const string Lib = "raytraced_audio";
-    public const uint AbiVersion = 5;
+    public const uint AbiVersion = 6;
 
     public static bool IsWindows => Path.DirectorySeparatorChar == '\\';
     public static string FileName => IsWindows ? "raytraced_audio.dll" : "libraytraced_audio.so";
@@ -124,6 +124,20 @@ internal static class Native
 
     [DllImport(Lib)]
     public static extern uint ra_clip_create(IntPtr ctx, float[] samples, uint len, float rate);
+
+    /// <summary>A clip from a compressed wave: MS ADPCM (2), or xWMA (0x161) on Windows only, with its decoded length in bytes (0: unknown); 0 if it can't be decoded.</summary>
+    [DllImport(Lib)]
+    public static extern uint ra_clip_decode(
+        IntPtr ctx,
+        uint format,
+        uint channels,
+        uint rate,
+        uint avgBytesPerSecond,
+        uint blockAlign,
+        uint decodedBytes,
+        byte[] data,
+        uint len
+    );
 
     [DllImport(Lib)]
     public static extern void ra_clip_release(IntPtr ctx, uint clip);

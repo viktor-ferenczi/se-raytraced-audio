@@ -28,14 +28,14 @@ internal sealed class Diagnostics
     }
 
     private readonly Dictionary<string, Cue> cues = new();
-    private readonly int[] groups = new int[System.Enum.GetValues<SoundGroup>().Length];
+    private readonly int[] groups = new int[System.Enum.GetValues(typeof(SoundGroup)).Length];
     private readonly Queue<(uint handle, string cue, int due, int played)> pending = new();
     private readonly float[] meter = new float[2];
 
     // Comma separated parts of cue names
     private static readonly string[] LogCues = System
         .Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_LOG_CUE")
-        ?.Split(',', System.StringSplitOptions.RemoveEmptyEntries);
+        ?.Split(new[] { ',' }, System.StringSplitOptions.RemoveEmptyEntries);
     public float MaxTickMs;
     public int ListenerInside,
         Rebuilds,
@@ -106,7 +106,7 @@ internal sealed class Diagnostics
         lock (cues)
         {
             sb.Append(" groups (taken):");
-            foreach (var g in System.Enum.GetValues<SoundGroup>())
+            foreach (var g in (SoundGroup[])System.Enum.GetValues(typeof(SoundGroup)))
                 sb.Append($" {g} {groups[(int)g]};");
             sb.Append(" cues:");
             foreach (var kv in cues.OrderByDescending(kv => kv.Value.Started))

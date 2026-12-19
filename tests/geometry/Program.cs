@@ -18,6 +18,8 @@ using Mark = Sandbox.Definitions.MyCubeBlockDefinition.MyCubePressurizationMark;
 //
 //   dotnet run -c Release --project tests/geometry
 //
+// The Windows build runs under wine too (see tests/geometry/wine.sh).
+//
 // 1. Every cube topology gives closed, outward-facing convex pieces of the
 //    right volume, and ConvexHull.Contains agrees with the mesh.
 // 2. In all 24 orientations of half blocks, slopes, half slopes and corners,
@@ -46,7 +48,8 @@ internal static class Program
 
     private static int Main()
     {
-        var bin64 = Metadata("Bin64");
+        // GEOMETRY_TESTS_BIN64 for a build run elsewhere, like the win-x64 one under wine
+        var bin64 = Environment.GetEnvironmentVariable("GEOMETRY_TESTS_BIN64") ?? Metadata("Bin64");
         AssemblyLoadContext.Default.Resolving += (_, name) =>
         {
             var path = Path.Combine(bin64, name.Name + ".dll");
@@ -188,11 +191,11 @@ internal static class Program
 
     private static void Audibility()
     {
-        var root = Metadata("RepoRoot");
-        Environment.SetEnvironmentVariable(
-            "RAYTRACED_AUDIO_NATIVE",
-            Path.Combine(root, "native", "raytraced-audio", "target", "release")
-        );
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_NATIVE")))
+            Environment.SetEnvironmentVariable(
+                "RAYTRACED_AUDIO_NATIVE",
+                Path.Combine(Metadata("RepoRoot"), "native", "raytraced-audio", "target", "release")
+            );
         var error = Native.Load();
         if (error != null)
         {

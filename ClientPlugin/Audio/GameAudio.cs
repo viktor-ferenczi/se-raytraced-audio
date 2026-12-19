@@ -66,6 +66,7 @@ internal static class GameAudio
         WaveType,
         "WaveFormat"
     );
+    private static readonly PropertyInfo WaveStream = AccessTools.Property(WaveType, "Stream");
 
     private static MethodInfo setVolume;
     private static MethodInfo getVolume;
@@ -159,4 +160,7 @@ internal static class GameAudio
     public static object WaveBufferOf(object wave) => WaveBuffer.GetValue(wave);
 
     public static object WaveFormatOf(object wave) => WaveFormatProp.GetValue(wave);
+
+    /// <summary>The wave's SoundStream (SharpDX on Windows), null if the platform has none.</summary>
+    public static object WaveStreamOf(object wave) => WaveStream?.GetValue(wave);
 }

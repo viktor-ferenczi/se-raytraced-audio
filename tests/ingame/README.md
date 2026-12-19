@@ -1,4 +1,4 @@
-# In-game smoke test (Linux)
+# In-game tests
 
 `rig.py` starts an isolated headless client, loads `RemoteAPITestEarthPlanet`,
 stays next to the station (its blocks hum) and lets the plugin render for 20 s. The native output
@@ -192,6 +192,73 @@ between two rooms at each open ratio. `cargo test --release
 door_closes_in_steps` in `native/raytraced-audio` checks the same with the
 engine alone.
 
+## Under Proton
+
+The Windows build runs in Pulsar Legacy under Proton. `acoustics.py` is the
+check for it ([SE-2889](https://tasks.cometworks.se/tasks/SE-2889)). In
+`RemoteAPITestSpace` it pastes a row of stations and measures the plugin's
+capture:
+
+- occlusion: 10 m in front of a shut door against an open one (at least 10 dB
+  under);
+- echoes: 7 m from the alert inside a metal room against the same spot on a
+  bare slab (at least 3 dB louder, and the spread of the level over time, 95th
+  minus 20th percentile of 10 ms windows, at least 3 dB narrower: the
+  reflections fill in the fading tail of the alert);
+- decoding: an xWMA alert and a ship grinder, whose idle loop is MS-ADPCM;
+- frame time: the game's update time (Remote's `perf_data`, `Game.UpdateInternal`)
+  and the time between updates (`perf_health`) over 30 s inside the room with
+  the alert playing. The game updates 60 times a second, so the time between
+  updates stays at 16.7 ms as long as an update fits.
+
+With `RIG_PLUGIN_OFF=1` it only takes the frame time, as the baseline that the
+next plugin-on run compares against (`acoustics-off.json`). With
+`RIG_GAME_MONITOR=<PulseAudio monitor source>` the plugin-off run also records
+the game's own output for a PCM alert, the xWMA alert and the grinder.
+
+Valve's Proton has no WMA decoder. Steam points its media converter at a
+transcoded database, which has nothing for Space Engineers, so every xWMA wave
+comes out as silence or nothing. That goes for the game's own XAudio2 too.
+`launch()` sets the same media paths as Steam, so the rig gets what a player
+gets: the plugin logs `wave format 161 not decoded` for the empty ones (the
+game keeps those voices) and plays the silent ones. Under Proton the xWMA
+alert is reported but doesn't count. ADPCM is decoded by the plugin itself and
+does count. On Windows, Media Foundation decodes xWMA.
+
+Setup, on a host where a game client may run (never sirius):
+
+1. Proton (Experimental or 11) in a folder, `RIG_PROTON_DIR`, and an empty
+   prefix folder, `RIG_PROTON_PREFIX`. Run `proton run wineboot -u` once with
+   `STEAM_COMPAT_DATA_PATH` set to the prefix.
+2. Unzip the win-x64 Pulsar release into
+   `<prefix>/pfx/drive_c/users/steamuser/AppData/Roaming/Pulsar`. Set it up like
+   the Linux instance above, with `Z:\...` paths for the `<LocalPlugin>`
+   folders. There is no git in the prefix, so Pulsar compiles every `.cs` file
+   it finds: register `git archive` copies, not working trees.
+3. The appdata folder `RIG_DATA` as above. Set `VerticalSync` to 0 in its
+   `SpaceEngineers.cfg`.
+4. DXVK needs an X display on the GPU. On a host without a monitor, run a
+   headless Weston (`weston --backend=headless --renderer=gl --width=1280
+   --height=720 --socket=<name>`, no `--xwayland`) and a rootful Xwayland in it
+   (`WAYLAND_DISPLAY=<name> Xwayland :2 -geometry 1280x720 -noreset`), then
+   `RIG_DISPLAY=:2`. Weston 13's own Xwayland window manager aborts
+   (`weston_wm_handle_map_request: Assertion window->frame_id != XCB_WINDOW_NONE`)
+   on the game's window.
+
+```bash
+RIG_PROTON=1 RIG_PROTON_DIR=<proton> RIG_PROTON_PREFIX=<prefix> RIG_DISPLAY=:2 \
+RIG_DATA=<appdata> RIG_WORLD_DIR=<RemoteAPITestSpace> RIG_BIN64=<game>/Bin64 \
+RAYTRACED_AUDIO_NATIVE=<raytraced_audio.dll> \
+  <se-remote venv>/bin/python tests/ingame/acoustics.py    # also RIG_PLUGIN_OFF=1
+```
+
+Start it from the se-remote venv's Python and not through `uv run`, which left
+Wine with "wine client error: write: Bad file descriptor" before. `launch()` and
+`stop()` in `rig.py` take care of the rest: Windows paths in the plugin's
+environment variables, the Steam variables Proton needs, no vsync
+(`DXVK_CONFIG`), and `wineserver -k` at the end. `rig.py` runs under Proton the
+same way.
+
 ## One-time setup
 
 1. `dotnet build -c Release`, which patches omg-audio and builds the native library.
@@ -227,7 +294,7 @@ checks that the locally built library was loaded.
 
 | Variable | Effect |
 |---|---|
-| `RAYTRACED_AUDIO_NATIVE` | file or folder of `libraytraced_audio.so`, searched first |
+| `RAYTRACED_AUDIO_NATIVE` | file or folder of `libraytraced_audio.so` (`raytraced_audio.dll` on Windows), searched first |
 | `RAYTRACED_AUDIO_NULL_OUTPUT=1` | render in real time into no device |
 | `RAYTRACED_AUDIO_CAPTURE` | append the whole output to this WAV every 500 ms |
 | `RAYTRACED_AUDIO_POSE_TRACE` | write the listener position sent each frame, with the time it was sent, to this file: the input of `native/raytraced-audio/examples/doppler.rs` |
