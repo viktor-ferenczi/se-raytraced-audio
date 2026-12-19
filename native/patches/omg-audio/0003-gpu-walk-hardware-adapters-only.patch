@@ -1,12 +1,41 @@
 diff --git a/crates/omg-gpu/src/v3.rs b/crates/omg-gpu/src/v3.rs
-index 98bd64e..eb891b0 100644
+index 98bd64e..644ce2c 100644
 --- a/crates/omg-gpu/src/v3.rs
 +++ b/crates/omg-gpu/src/v3.rs
-@@ -131,7 +131,15 @@ impl GpuV3Tracer {
+@@ -123,15 +123,38 @@ const MAX_PASSES: u32 = 16;
+ /// Walks between two probes of the driver's round trip.
+ const LATENCY_PROBE: u32 = 16;
+ 
+-impl GpuV3Tracer {
+-    /// None when no usable adapter exists — callers keep the CPU walk.
+-    /// An empty mesh (free field) is fine: one never-hit dummy node.
+-    pub fn new(mesh: &Mesh) -> Option<Self> {
+-        pollster::block_on(Self::new_async(mesh))
++/// The device, its queue and the walk's pipelines: made once a process and
++/// shared by every tracer, so a new geometry costs its buffers only (a new
++/// device and shader build took ~180 ms of the simulation thread on every
++/// geometry change).
++#[derive(Clone)]
++struct Core {
++    device: wgpu::Device,
++    queue: wgpu::Queue,
++    stamps: bool,
++    walk_pipe: wgpu::ComputePipeline,
++    resolve_pipe: wgpu::ComputePipeline,
++    probe_pipe: wgpu::ComputePipeline,
++    connect_pipe: wgpu::ComputePipeline,
++}
++
++impl Core {
++    /// None when no usable adapter exists (asked once a process).
++    fn get() -> Option<Core> {
++        static CORE: std::sync::OnceLock<Option<Core>> = std::sync::OnceLock::new();
++        CORE.get_or_init(|| pollster::block_on(Self::make())).clone()
      }
  
-     async fn new_async(mesh: &Mesh) -> Option<Self> {
+-    async fn new_async(mesh: &Mesh) -> Option<Self> {
 -        let instance = wgpu::Instance::default();
++    async fn make() -> Option<Core> {
 +        // Vulkan, Direct3D 12 or Metal: what the OS and the GPU's driver
 +        // ship. Not GL (its EGL teardown panicked when the walker thread
 +        // ended), and not a software adapter (llvmpipe, WARP), on which
@@ -19,7 +48,7 @@ index 98bd64e..eb891b0 100644
          let adapter = instance
              .request_adapter(&wgpu::RequestAdapterOptions {
                  power_preference: wgpu::PowerPreference::HighPerformance,
-@@ -139,6 +147,9 @@ impl GpuV3Tracer {
+@@ -139,6 +162,9 @@ impl GpuV3Tracer {
              })
              .await
              .ok()?;
@@ -29,7 +58,28 @@ index 98bd64e..eb891b0 100644
          // GPU timestamps where the adapter has them: the walk's own time
          let stamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
          let (device, queue) = adapter
-@@ -695,6 +706,9 @@ pub struct GpuV3Walker {
+@@ -164,6 +190,20 @@ impl GpuV3Tracer {
+             })
+         };
+         let (walk_pipe, resolve_pipe, probe_pipe, connect_pipe) = (pipe("walk"), pipe("resolve"), pipe("probe"), pipe("connect"));
++        Some(Core { device, queue, stamps, walk_pipe, resolve_pipe, probe_pipe, connect_pipe })
++    }
++}
++
++impl GpuV3Tracer {
++    /// None when no usable adapter exists — callers keep the CPU walk.
++    /// An empty mesh (free field) is fine: one never-hit dummy node.
++    pub fn new(mesh: &Mesh) -> Option<Self> {
++        let core = Core::get()?;
++        pollster::block_on(Self::new_async(mesh, core))
++    }
++
++    async fn new_async(mesh: &Mesh, core: Core) -> Option<Self> {
++        let Core { device, queue, stamps, walk_pipe, resolve_pipe, probe_pipe, connect_pipe } = core;
+ 
+         let (mut nodes, mut prims, mut mats) = flatten_mesh(mesh);
+         if nodes.is_empty() {
+@@ -695,6 +735,9 @@ pub struct GpuV3Walker {
  struct Driver {
      jobs: std::sync::mpsc::SyncSender<WalkJob>,
      done: std::sync::mpsc::Receiver<Walked>,
@@ -39,7 +89,7 @@ index 98bd64e..eb891b0 100644
      busy: Arc<std::sync::atomic::AtomicBool>,
  }
  
-@@ -717,7 +731,7 @@ impl GpuV3Walker {
+@@ -717,7 +760,7 @@ impl GpuV3Walker {
          let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
          let stats: Arc<std::sync::Mutex<(f32, f32)>> = Default::default();
          let (b, st) = (busy.clone(), stats.clone());
@@ -48,7 +98,7 @@ index 98bd64e..eb891b0 100644
              .name("omg-gpu-walk".into())
              .spawn(move || {
                  while let Ok(job) = job_rx.recv() {
-@@ -732,7 +746,17 @@ impl GpuV3Walker {
+@@ -732,7 +775,17 @@ impl GpuV3Walker {
                  }
              })
              .ok()?;

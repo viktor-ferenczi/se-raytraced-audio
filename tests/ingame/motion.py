@@ -18,6 +18,7 @@ around it.
     RIG_LABEL=name   the files are <appdata>/motion-<name>.{rec,wav,json}
     RIG_REPLAY=path  the replay example binary (default: the release build)
     RIG_LAPS=3       laps of each walking phase
+    RIG_BIN64        the game's Bin64, for a Pulsar that doesn't know it
 
 Run from the workspace root (~/ws/se), with lounge.py's setup:
 
@@ -170,6 +171,8 @@ def main() -> int:
         "--resolution",
         "640x480",
     ]
+    if os.environ.get("RIG_BIN64"):
+        cmd += ["-bin64", os.environ["RIG_BIN64"]]
     console = open(DATA / f"motion-{LABEL}-console.log", "w")
     game = subprocess.Popen(
         cmd, env=env, stdout=console, stderr=subprocess.STDOUT, start_new_session=True
