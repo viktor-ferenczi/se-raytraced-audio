@@ -95,8 +95,8 @@ fn pct(v: &[f32], p: f32) -> f32 {
 
 struct Tick {
     at: f64,
-    /// `ra_trace_stats` (15 values), then the output load
-    stats: [f32; 16],
+    /// `ra_trace_stats` (17 values), then the output load
+    stats: [f32; 18],
 }
 
 fn main() {
@@ -264,12 +264,13 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
         .iter()
         .filter(|l| l.op == "tick")
         .map(|l| {
-            // recordings from before the exact frames' numbers: 13, then the load
-            let old = l.args.len() < 16;
-            let stats = core::array::from_fn(|i| match (old, i) {
-                (true, 13 | 14) => 0.0,
-                (true, 15) => f(&l.args, 13),
-                _ => f(&l.args, i),
+            // the stats as many as the recording has (older ones fewer),
+            // then the load
+            let n = l.args.len().saturating_sub(1);
+            let stats = core::array::from_fn(|i| match i {
+                17 => f(&l.args, n),
+                _ if i < n => f(&l.args, i),
+                _ => 0.0,
             });
             Tick { at: l.t, stats }
         })
@@ -317,7 +318,7 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
             .map(|w| ((w[1].at - w[0].at) * 1000.0) as f32)
             .collect();
         let parts: Vec<f32> = (5..13).map(|i| pct(&col(i), 0.5)).collect();
-        let load = col(15);
+        let load = col(17);
         let exact = col(13);
         // exact frames a second: their count's growth over the phase's ticks
         // the longest time the sound's paths stood still: between published frames
@@ -354,7 +355,7 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
         }
         let secs = (dev.len() as f32 * 0.01).max(1e-3);
         println!(
-            "{label}: {span:.1} s, {:.1} ticks/s, tick p50 {:.1} p95 {:.1} max {:.1} ms (period {period:.0}), over the period {over} ({:.0}%), between ticks p95 {:.0} max {:.0} ms, GPU walk p50 {:.1} p95 {:.1} ms\n  {:.0} exact frames/s, p50 {:.1} p95 {:.1} ms, between frames p50 {:.1} p95 {:.1} max {:.1} ms\n  parts p50: direct {:.2} edge {:.2} edge2 {:.2} early {:.2} late {:.2} chains {:.2} fold {:.2} portals {:.2} ms\n  CPU {:.0}% of a core, output load p95 {:.0}% max {:.0}%, level off the 200 ms median p50 {:.2} p95 {:.2} dB, 10 ms steps over 3 dB {:.2}/s",
+            "{label}: {span:.1} s, {:.1} ticks/s, tick p50 {:.1} p95 {:.1} max {:.1} ms (period {period:.0}), over the period {over} ({:.0}%), between ticks p95 {:.0} max {:.0} ms, GPU walk p50 {:.1} p95 {:.1} ms, GPU memory {:.0} MiB allocated, {:.0} reserved\n  {:.0} exact frames/s, p50 {:.1} p95 {:.1} ms, between frames p50 {:.1} p95 {:.1} max {:.1} ms\n  parts p50: direct {:.2} edge {:.2} edge2 {:.2} early {:.2} late {:.2} chains {:.2} fold {:.2} portals {:.2} ms\n  CPU {:.0}% of a core, output load p95 {:.0}% max {:.0}%, level off the 200 ms median p50 {:.2} p95 {:.2} dB, 10 ms steps over 3 dB {:.2}/s",
             sel.len() as f64 / span,
             pct(&tick, 0.5),
             pct(&tick, 0.95),
@@ -364,6 +365,8 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
             pct(&gaps, 1.0),
             pct(&walk, 0.5),
             pct(&walk, 0.95),
+            pct(&col(15), 1.0),
+            pct(&col(16), 1.0),
             exacts,
             pct(&exact, 0.5),
             pct(&exact, 0.95),
@@ -379,7 +382,7 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
             jumps as f32 / secs,
         );
         json += &format!(
-            "\"{label}\":{{\"seconds\":{span:.1},\"ticks_per_s\":{:.2},\"tick_p50\":{:.2},\"tick_p95\":{:.2},\"tick_max\":{:.2},\"over_period\":{over},\"gap_p95\":{:.1},\"gap_max\":{:.1},\"walk_p50\":{:.2},\"walk_p95\":{:.2},\"exacts_per_s\":{:.1},\"exact_p50\":{:.2},\"exact_p95\":{:.2},\"frame_gap_p50\":{:.1},\"frame_gap_p95\":{:.1},\"frame_gap_max\":{:.1},\"parts_p50\":{:?},\"cpu_pct\":{:.1},\"load_p95\":{:.3},\"load_max\":{:.3},\"dev_p50\":{:.3},\"dev_p95\":{:.3},\"jumps_per_s\":{:.3}}},",
+            "\"{label}\":{{\"seconds\":{span:.1},\"ticks_per_s\":{:.2},\"tick_p50\":{:.2},\"tick_p95\":{:.2},\"tick_max\":{:.2},\"over_period\":{over},\"gap_p95\":{:.1},\"gap_max\":{:.1},\"walk_p50\":{:.2},\"walk_p95\":{:.2},\"gpu_mib\":{:.1},\"gpu_reserved_mib\":{:.1},\"exacts_per_s\":{:.1},\"exact_p50\":{:.2},\"exact_p95\":{:.2},\"frame_gap_p50\":{:.1},\"frame_gap_p95\":{:.1},\"frame_gap_max\":{:.1},\"parts_p50\":{:?},\"cpu_pct\":{:.1},\"load_p95\":{:.3},\"load_max\":{:.3},\"dev_p50\":{:.3},\"dev_p95\":{:.3},\"jumps_per_s\":{:.3}}},",
             sel.len() as f64 / span,
             pct(&tick, 0.5),
             pct(&tick, 0.95),
@@ -388,6 +391,8 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
             pct(&gaps, 1.0),
             pct(&walk, 0.5),
             pct(&walk, 0.95),
+            pct(&col(15), 1.0),
+            pct(&col(16), 1.0),
             exacts,
             pct(&exact, 0.5),
             pct(&exact, 0.95),

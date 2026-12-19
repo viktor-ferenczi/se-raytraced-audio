@@ -14,10 +14,12 @@ crate-type = ["cdylib", "rlib"]
 # The early rays of the trace on the GPU (omg-gpu through wgpu: Vulkan on
 # Linux, Direct3D 12 or Vulkan on Windows), chosen at run time.
 default = ["gpu"]
-gpu = ["omg-audio/gpu"]
+gpu = ["omg-audio/gpu", "dep:omg-gpu"]
 
 [dependencies]
 omg-audio = { path = "../omg-audio/crates/omg-audio" }
+# the GPU walker's memory, for the stats
+omg-gpu = { path = "../omg-audio/crates/omg-gpu", optional = true }
 cpal = "0.18"
 
 # The WMA decoder of Media Foundation, for the game's xWMA waves

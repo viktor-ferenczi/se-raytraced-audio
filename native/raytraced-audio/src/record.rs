@@ -63,12 +63,12 @@ pub(crate) use rec;
 pub fn ticks(ctx: *mut crate::Ctx, stop: std::sync::Arc<AtomicBool>) {
     // a line for every frame the simulation publishes: a tick or an exact frame
     let mut last = (-1.0, -1.0);
-    let mut s = [0f32; 15];
+    let mut s = [0f32; 17];
     let mut o = [0f32; 4];
     let mut cpu_at = Instant::now() - std::time::Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
         unsafe {
-            crate::ra_trace_stats(ctx, s.as_mut_ptr(), 15);
+            crate::ra_trace_stats(ctx, s.as_mut_ptr(), 17);
             if (s[1], s[14]) != last {
                 last = (s[1], s[14]);
                 crate::ra_stats(ctx, o.as_mut_ptr());

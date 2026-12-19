@@ -1,0 +1,164 @@
+diff --git a/crates/omg-audio/src/sim.rs b/crates/omg-audio/src/sim.rs
+--- a/crates/omg-audio/src/sim.rs
++++ b/crates/omg-audio/src/sim.rs
+@@ -247,6 +247,11 @@
+     /// Default: half the machine's hardware threads, at most 4 — the game
+     /// keeps the rest.
+     pub walk_threads: usize,
++    /// `Compute::Gpu`: build the GPU walker on a thread of its own (its
++    /// device, pipelines and the mesh's buffers: seconds on a cold shader
++    /// cache); the CPU walks until it is there. Off: built in
++    /// `set_geometry`, before it returns.
++    pub walker_thread: bool,
+ }
+ 
+ /// `Config::walk_threads`' default for this machine (the environment's
+@@ -320,6 +325,7 @@
+             gpu_budget: 0.2,
+             tick_s: 0.05,
+             walk_threads: default_walk_threads(),
++            walker_thread: false,
+         }
+     }
+ }
+@@ -438,10 +444,13 @@
+ /// The acoustic world: geometry, objects, sources, listener.
+ pub struct Simulation {
+     cfg: Config,
+-    mesh: Mesh,
++    mesh: Arc<Mesh>,
+     grade: Option<f32>,
+     tracer: Tracer,
+     walker: Option<Box<dyn V3Walker>>,
++    /// `Config::walker_thread`: the walker being built (None in it: no
++    /// GPU after all).
++    walker_coming: Option<std::sync::mpsc::Receiver<Option<Box<dyn V3Walker>>>>,
+     sources: Vec<Src>,
+     objects: Vec<Obj>,
+     listener: Listener,
+@@ -655,7 +664,8 @@
+         let cfg = cfg.engine();
+         let mut s = Self {
+             cfg,
+-            mesh: MeshBuilder::new().build(),
++            mesh: Arc::new(MeshBuilder::new().build()),
++            walker_coming: None,
+             grade: None,
+             tracer: {
+                 let mut t = Tracer::new(cfg.seed);
+@@ -739,7 +749,7 @@
+     /// milliseconds for a building, ~a second for a town — do it at load).
+     pub fn set_geometry(&mut self, geometry: Geometry) {
+         let (mesh, grade) = geometry.build();
+-        self.mesh = mesh;
++        self.mesh = Arc::new(mesh);
+         self.grade = grade;
+         // the smoothed fields belong to the old world
+         self.tracer = Tracer::new(self.cfg.seed);
+@@ -768,7 +778,10 @@
+     /// configured compute. Replaced again by `set_geometry`.
+     pub fn set_walker(&mut self, walker: Option<Box<dyn V3Walker>>) {
+         match walker {
+-            Some(w) => self.walker = Some(w),
++            Some(w) => {
++                self.walker_coming = None;
++                self.walker = Some(w);
++            }
+             None => self.make_walker(),
+         }
+     }
+@@ -779,6 +792,12 @@
+         self.walker.is_some()
+     }
+ 
++    /// `Config::walker_thread`: the GPU walker is still being built (the
++    /// CPU walks meanwhile).
++    pub fn gpu_coming(&self) -> bool {
++        self.walker_coming.is_some()
++    }
++
+     /// The acoustic mesh the tracer walks (its BVH), as built from the
+     /// geometry — for a host driving the walk on its own GPU (the web's
+     /// WebGPU, through `set_walker`).
+@@ -836,9 +855,37 @@
+         self.walker.as_ref().map_or(0.0, |w| w.last_max_ms())
+     }
+ 
++    /// `Config::walker_thread`: install the walker once it is built.
++    fn take_walker(&mut self) {
++        use std::sync::mpsc::TryRecvError;
++        let Some(rx) = &self.walker_coming else { return };
++        match rx.try_recv() {
++            Ok(w) => {
++                self.walker = w;
++                self.walker_coming = None;
++            }
++            Err(TryRecvError::Disconnected) => self.walker_coming = None,
++            Err(TryRecvError::Empty) => {}
++        }
++    }
++
+     fn make_walker(&mut self) {
+         self.walker = None;
++        self.walker_coming = None;
+         if matches!(self.cfg.compute, Compute::Gpu | Compute::GpuSync) {
++            #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
++            if self.cfg.compute == Compute::Gpu && self.cfg.walker_thread {
++                let (tx, rx) = std::sync::mpsc::channel();
++                let (mesh, budget) = (self.mesh.clone(), self.cfg.gpu_budget);
++                let built = std::thread::Builder::new().name("omg-gpu-build".into()).spawn(move || {
++                    let w = omg_gpu::GpuV3Walker::live(&mesh, budget).map(|w| Box::new(w) as Box<dyn V3Walker>);
++                    let _ = tx.send(w);
++                });
++                if built.is_ok() {
++                    self.walker_coming = Some(rx);
++                    return;
++                }
++            }
+             #[cfg(feature = "gpu")]
+             {
+                 let w = if self.cfg.compute == Compute::GpuSync {
+@@ -1285,6 +1332,7 @@
+ 
+     /// Trace once and return every source's paths.
+     pub fn tick(&mut self) -> Frame {
++        self.take_walker();
+         if !self.clock_given {
+             self.clock += self.cfg.tick_s as f64;
+         }
+diff --git a/crates/omg-gpu/src/lib.rs b/crates/omg-gpu/src/lib.rs
+--- a/crates/omg-gpu/src/lib.rs
++++ b/crates/omg-gpu/src/lib.rs
+@@ -13,7 +13,7 @@
+ pub mod layout;
+ pub mod v3;
+ 
+-pub use v3::{GpuV3Tracer, GpuV3Walker};
++pub use v3::{gpu_memory, GpuV3Tracer, GpuV3Walker};
+ 
+ use layout::{
+     decode_echogram, flatten_mesh, flatten_surfaces, GpuMeshJob, GpuPanel, GpuSolveJob,
+diff --git a/crates/omg-gpu/src/v3.rs b/crates/omg-gpu/src/v3.rs
+--- a/crates/omg-gpu/src/v3.rs
++++ b/crates/omg-gpu/src/v3.rs
+@@ -138,10 +138,19 @@
+     connect_pipe: wgpu::ComputePipeline,
+ }
+ 
++static CORE: std::sync::OnceLock<Option<Core>> = std::sync::OnceLock::new();
++
++/// The GPU memory the walkers' device holds (bytes allocated, bytes
++/// reserved), as wgpu's allocator reports it; None before the first
++/// walker, or on a backend without a report.
++pub fn gpu_memory() -> Option<(u64, u64)> {
++    let r = CORE.get()?.as_ref()?.device.generate_allocator_report()?;
++    Some((r.total_allocated_bytes, r.total_reserved_bytes))
++}
++
+ impl Core {
+     /// None when no usable adapter exists (asked once a process).
+     fn get() -> Option<Core> {
+-        static CORE: std::sync::OnceLock<Option<Core>> = std::sync::OnceLock::new();
+         CORE.get_or_init(|| pollster::block_on(Self::make())).clone()
+     }
+ 
