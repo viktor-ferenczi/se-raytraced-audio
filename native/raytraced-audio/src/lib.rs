@@ -104,6 +104,7 @@ enum Cmd {
     Master(f32),
     /// The ear's adaptation: on, its largest cut and boost (dB).
     Ear(bool, f32, f32),
+    Doppler(f32),
 }
 
 #[derive(Default)]
@@ -228,6 +229,7 @@ impl Renderer {
             Cmd::Gain(source, gain) => mixer.set_source_gain(source, gain),
             Cmd::Master(gain) => mixer.set_master(gain),
             Cmd::Ear(on, cut, boost) => self.ear.set(on, cut, boost),
+            Cmd::Doppler(strength) => mixer.set_doppler(strength),
         }
     }
 
@@ -899,6 +901,18 @@ pub unsafe extern "C" fn ra_listener(
         let roll = unwrap_angle(roll, g.head.1);
         g.head = (yaw, roll);
         g.engine.set_listener(p, yaw, pitch, roll);
+        Ok(())
+    })
+}
+
+/// How much motion shifts the pitch, 0 … 1 (1: physical). Below 1 every
+/// source's sound plays earlier than its travel time, its echoes keeping
+/// their gaps after it (omg-audio `Mixer::set_doppler`).
+#[no_mangle]
+pub extern "C" fn ra_doppler(ctx: *mut Ctx, strength: f32) {
+    with_game(ctx, (), |g| {
+        g.tx.send(Cmd::Doppler(strength.clamp(0.0, 1.0)))
+            .map_err(|_| "audio thread gone")?;
         Ok(())
     })
 }

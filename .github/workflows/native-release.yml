@@ -48,6 +48,10 @@ jobs:
         if: matrix.platform == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
 
+      - name: Apply the omg-audio patches upstream doesn't have yet
+        working-directory: native/omg-audio
+        run: for p in ../patches/omg-audio/*.patch; do git apply "$p"; done
+
       - name: Build
         run: |
           rustup toolchain install stable --profile minimal

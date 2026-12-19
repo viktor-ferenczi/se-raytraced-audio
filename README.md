@@ -110,7 +110,8 @@ loud at times. The defaults never raise the volume.
 - Asteroids and voxel caves are not part of the geometry yet, only the terrain
   under the listener on planets.
 - The game's Doppler toggle is not followed: the engine's Doppler comes from
-  motion.
+  motion, scaled by the Doppler effect slider (35 % by default; 100 % is the
+  real shift).
 - A door opening or closing, a moving subgrid or walking half the
   geometry radius rebuilds the geometry. The first trace after a rebuild takes
   about half a second, and sounds that start meanwhile are heard late.
@@ -127,15 +128,18 @@ python3 setup.py      # finds the game, writes Directory.Build.props.user
 dotnet build -c Release
 ```
 
-`dotnet build` runs `cargo build --release` in `native/raytraced-audio` first and
+`dotnet build` applies the patches in `native/patches/omg-audio` to the
+submodule's working tree, runs `cargo build --release` in `native/raytraced-audio` and
 copies `libraytraced_audio.so` next to the plugin (pass `-p:BuildNative=false`
 to skip cargo). With `Pulsar` set in `Directory.Build.props.user` the build is
 deployed to Pulsar's `Local` folder.
 
 To load the checkout as a Pulsar DevFolder, register the repository folder as a
 local plugin source, enable the plugin in the profile and build the native
-library once (`cargo build --release` in `native/raytraced-audio`, or
-`dotnet build`). Pulsar compiles the C# sources itself, and the manifest's
+library once with `dotnet build`. A bare `cargo build --release` in
+`native/raytraced-audio` needs the patches applied first:
+`for p in ../patches/omg-audio/*.patch; do git apply "$p"; done` in
+`native/omg-audio`. Pulsar compiles the C# sources itself, and the manifest's
 `AssetFolder` asset points the plugin at `native/raytraced-audio/target/release`.
 Rebuild the native library after changing it, then restart the game.
 `RAYTRACED_AUDIO_NATIVE` (a file or a folder) overrides where the library is
@@ -173,5 +177,8 @@ test: [tests/ingame/README.md](tests/ingame/README.md).
 ## License
 
 Apache-2.0, like omg-audio, which is included as a git submodule under
-`native/omg-audio`. Its HRIR data comes from the SADIE II database (University
+`native/omg-audio`, pinned to an upstream commit. Changes upstream doesn't have
+yet are kept as patches in `native/patches/omg-audio`; the build applies them, so
+`git status` shows the submodule as modified. Drop a patch once the submodule is
+moved to an upstream commit that has it. Its HRIR data comes from the SADIE II database (University
 of York, Apache-2.0); see `native/omg-audio/crates/omg-audio/hrir/NOTICE.md`.
