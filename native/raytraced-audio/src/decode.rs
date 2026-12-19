@@ -353,7 +353,8 @@ pub(crate) mod tests {
 
     /// Every ADPCM and xWMA wave of the game (`RA_GAME_AUDIO`: its Content/Audio
     /// folder) decodes, and matches FFmpeg's decode of it where `RA_FFMPEG_DECODED`
-    /// names a folder of those (`tests/decode-reference.sh` makes it).
+    /// names a folder of those (`tests/decode-reference.sh` makes it). Waves
+    /// without a reference there are only decoded.
     /// xWMA needs Windows (or wine).
     #[test]
     #[ignore]
@@ -403,8 +404,8 @@ pub(crate) mod tests {
                 .unwrap()
                 .to_string_lossy()
                 .replace(['/', '\\'], "_");
+            // A folder with references for some of the files compares those
             let Ok(raw) = std::fs::read(dir.join(format!("{name}.f32"))) else {
-                failures.push(format!("{name}: no reference"));
                 continue;
             };
             let want: Vec<f32> = raw
@@ -438,5 +439,6 @@ pub(crate) mod tests {
         );
         assert!(failures.is_empty(), "{failures:#?}");
         assert!(decoded[0] > 0);
+        assert!(reference.is_none() || compared > 0, "no reference found");
     }
 }

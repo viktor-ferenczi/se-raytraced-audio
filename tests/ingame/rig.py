@@ -15,6 +15,8 @@ Options (environment):
     RIG_EXPECT_REFUSED=1           pass only if Pulsar refused the native asset's hash
                                    and the plugin never started
     RIG_SE_REMOTE=folder           the se-remote client to use instead of ~/.claude/skills/se-remote
+    RIG_PROTON=1                   run Pulsar Legacy (Windows) under Proton instead of
+                                   Pulsar Interim, see "Under Proton" in README.md
 
 Run from the workspace root (~/ws/se):
 
@@ -43,7 +45,19 @@ from se_remote import RemoteAPI  # noqa: E402
 WORKSPACE = Path.home() / "ws/se"
 REPO = WORKSPACE / "se1/plugins/se-raytraced-audio"
 SLOT_TASK = os.environ.get("RIG_SLOT_TASK", "raytraced-audio")
-CLIENT = Path(os.environ.get("RIG_CLIENT", Path.home() / f".se-test/{SLOT_TASK}-c0"))
+PROTON = os.environ.get("RIG_PROTON") == "1"
+# Under Proton: Proton's folder, the prefix (STEAM_COMPAT_DATA_PATH) and the X display
+PROTON_DIR = Path(os.environ.get("RIG_PROTON_DIR", Path.home() / ".se-test/proton"))
+PROTON_PREFIX = Path(
+    os.environ.get("RIG_PROTON_PREFIX", Path.home() / f".se-test/{SLOT_TASK}-compat")
+)
+PULSAR_WIN = PROTON_PREFIX / "pfx/drive_c/users/steamuser/AppData/Roaming/Pulsar"
+CLIENT = Path(
+    os.environ.get(
+        "RIG_CLIENT",
+        PULSAR_WIN if PROTON else Path.home() / f".se-test/{SLOT_TASK}-c0",
+    )
+)
 DATA = Path(os.environ.get("RIG_DATA", f"{CLIENT}-data"))
 WORLD_NAME = os.environ.get("RIG_WORLD", "RemoteAPITestEarthPlanet")
 WORLDS = Path.home() / ".config/SpaceEngineers/Saves/1234567892"
@@ -74,6 +88,108 @@ def slot_env() -> dict:
         "port": int(values["REMOTE_PORT_BASE"]),
         "client_id": int(values["CLIENT_ID_BASE"]),
     }
+
+
+def win(path) -> str:
+    """A Linux path as Wine sees it."""
+    return "Z:" + str(path).replace("/", "\\")
+
+
+def wait_api(api: RemoteAPI, max_wait: float) -> None:
+    """Waits for Remote to answer. A game starting under Proton can leave a
+    request unanswered for longer than the client's timeout."""
+    deadline = time.time() + max_wait
+    while True:
+        try:
+            api.wait_for_api(max_wait=max(1, deadline - time.time()))
+            return
+        except Exception:
+            if time.time() > deadline:
+                raise
+            time.sleep(2)
+
+
+def launch(slot: dict, env: dict, console) -> subprocess.Popen:
+    """Starts the isolated client: Pulsar Interim headless, or Pulsar Legacy
+    under Proton (RIG_PROTON) on the X display in RIG_DISPLAY. Paths in the
+    plugin's RAYTRACED_AUDIO_* variables are given as Linux paths."""
+    common = [
+        "-multiInstance",
+        "-noprompt",
+        "-noupdate",
+        "-nosplash",
+        "-sources",
+        "-lazySteam",
+        "--no-steam",
+        "--client-id",
+        str(slot["client_id"]),
+    ]
+    env = dict(env)
+    if os.environ.get("RIG_BIN64"):
+        common += ["-bin64", os.environ["RIG_BIN64"]]
+    if not PROTON:
+        cmd = [str(CLIENT / "Interim.bin"), *common, "-appdata", str(DATA)]
+        cmd += ["--headless", "--quality", "minimal", "--resolution", "640x480"]
+        memory = "6"
+    else:
+        for key in (
+            "RAYTRACED_AUDIO_CAPTURE",
+            "RAYTRACED_AUDIO_NATIVE",
+            "RAYTRACED_AUDIO_POSE_TRACE",
+        ):
+            if env.get(key, "").startswith("/"):
+                env[key] = win(env[key])
+        env.update(
+            STEAM_COMPAT_PROTON=str(PROTON_DIR),
+            STEAM_COMPAT_DATA_PATH=str(PROTON_PREFIX),
+            STEAM_COMPAT_CLIENT_INSTALL_PATH=str(Path.home() / ".steam/steam"),
+            SteamAppId="244850",
+            SteamGameId="244850",
+            DISPLAY=os.environ.get("RIG_DISPLAY", ":1"),
+            WINEDEBUG="-all",
+        )
+        env.pop("WAYLAND_DISPLAY", None)
+        if os.environ.get("RIG_BIN64") and os.environ["RIG_BIN64"].startswith("/"):
+            common[-1] = win(common[-1])
+        cmd = [
+            str(PROTON_DIR / "proton"),
+            "run",
+            "C:\\users\\steamuser\\AppData\\Roaming\\Pulsar\\Legacy.exe",
+            *common,
+            "-appdata",
+            win(DATA),
+        ]
+        memory = "10"
+    cmd = [
+        str(WORKSPACE / "testing/parallel-test-work/run-test.sh"),
+        "se1",
+        memory,
+        "--",
+        *cmd,
+    ]
+    return subprocess.Popen(
+        cmd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=console,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+
+def stop(game: subprocess.Popen) -> None:
+    """Waits for the client to exit after an exit call, kills it otherwise
+    (under Proton, with every process of the rig's own prefix)."""
+    try:
+        game.wait(timeout=90)
+    except subprocess.TimeoutExpired:
+        os.killpg(game.pid, signal.SIGTERM)
+        game.wait(timeout=30)
+    if PROTON:
+        env = dict(os.environ, WINEPREFIX=str(PROTON_PREFIX / "pfx"))
+        subprocess.run(
+            [str(PROTON_DIR / "files/bin/wineserver"), "-k"], env=env, check=False
+        )
 
 
 def stage_world(client_id: int) -> Path:
@@ -126,41 +242,16 @@ def main() -> int:
         RAYTRACED_AUDIO_CAPTURE=str(capture),
         RAYTRACED_AUDIO_LOG_STATS="1",
     )
-    cmd = [
-        str(WORKSPACE / "testing/parallel-test-work/run-test.sh"),
-        "se1",
-        "6",
-        "--",
-        str(CLIENT / "Interim.bin"),
-        "-multiInstance",
-        "-noprompt",
-        "-noupdate",
-        "-nosplash",
-        "-sources",
-        "-lazySteam",
-        "--no-steam",
-        "-appdata",
-        str(DATA),
-        "--client-id",
-        str(slot["client_id"]),
-        "--headless",
-        "--quality",
-        "minimal",
-        "--resolution",
-        "640x480",
-    ]
     console = open(DATA / "rig-console.log", "w")
-    game = subprocess.Popen(
-        cmd, env=env, stdout=console, stderr=subprocess.STDOUT, start_new_session=True
-    )
+    game = launch(slot, env, console)
     (DATA / "rig.pid").write_text(str(game.pid))
     print(f"client pid {game.pid}, remote port {slot['port']}", flush=True)
 
     api = RemoteAPI(base_url=f"http://127.0.0.1:{slot['port']}")
     failures = []
     try:
-        api.wait_for_api(max_wait=300)
-        api.load(str(world))
+        wait_api(api, 600 if PROTON else 300)
+        api.load(win(world) if PROTON else str(world))
         api.wait_for_state(ready=True, max_wait=300)
         time.sleep(5)
         if TELEPORT:
@@ -171,11 +262,7 @@ def main() -> int:
             api.exit_game(force=True)
         except Exception:
             pass
-        try:
-            game.wait(timeout=90)
-        except subprocess.TimeoutExpired:
-            os.killpg(game.pid, signal.SIGTERM)
-            game.wait(timeout=30)
+        stop(game)
         console.close()
 
     logs = [
