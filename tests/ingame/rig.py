@@ -14,6 +14,7 @@ Options (environment):
     RIG_EXPECT_NATIVE=text         the native library path logged must contain this
     RIG_EXPECT_REFUSED=1           pass only if Pulsar refused the native asset's hash
                                    and the plugin never started
+    RIG_SE_REMOTE=folder           the se-remote client to use instead of ~/.claude/skills/se-remote
 
 Run from the workspace root (~/ws/se):
 
@@ -33,7 +34,10 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path.home() / ".claude/skills/se-remote"))
+# RIG_SE_REMOTE: another se-remote client folder, for a host whose skill copy is older
+sys.path.insert(
+    0, os.environ.get("RIG_SE_REMOTE", str(Path.home() / ".claude/skills/se-remote"))
+)
 from se_remote import RemoteAPI  # noqa: E402
 
 WORKSPACE = Path.home() / "ws/se"

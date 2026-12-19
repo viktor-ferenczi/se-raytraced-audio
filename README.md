@@ -17,8 +17,12 @@ Linux only for now (Pulsar Interim, .NET 10). The Windows build is planned.
   reads each voice's PCM samples and plays them on a source of the native engine
   at the emitter's position.
 - The acoustic geometry is rebuilt from the grids within the geometry radius
-  (armor, airtight blocks, windows as glass, closed doors) merged into boxes, plus
-  a heightfield of the terrain under the listener in natural gravity. It is
+  (armor, airtight blocks, windows as glass, closed doors), plus a heightfield of
+  the terrain under the listener in natural gravity. Blocks that fill their cube
+  are merged into boxes. Slopes, corners and half blocks keep their shape (the
+  game's cube tables, which its grid physics uses too), and windows and panels
+  the shape of their collision model, so standing in the free part of such a
+  block's cube is not standing inside a wall. It is
   anchored to the grid you are on, so a flying ship's interior stays still in it.
 - The native library (`native/raytraced-audio`, Rust) wraps omg-audio behind a C
   ABI, runs its simulation thread and plays the binaural mix on an output stream

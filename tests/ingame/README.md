@@ -134,6 +134,39 @@ the game, in a box room, against the ear off:
 cargo test --release ear_levels -- --ignored --nocapture
 ```
 
+## Block shapes
+
+`shapes.py` covers [SE-2867](https://tasks.cometworks.se/tasks/SE-2867): the
+sound cut out with the ear in the cube of a half block, slope, window or
+armor panel, because the plugin filled the whole cube with a box. In
+`RemoteAPITestSpace` it pastes a static grid of five columns 20 m apart, each
+with a sound block 10 m up and a pillar behind it. Four columns have a block
+under test at their foot (a half armor block, an armor slope, a flat window, a
+sloped armor panel), turned so its free part holds a standing character; the
+fifth has none. The character is put with its ear in that free part, the
+column's alert plays, and the capture's level over 4 s is compared with the
+reference column. The plugin's count of frames with the listener inside the
+geometry has to stay 0, and each block within 3 dB of the reference.
+`RIG_EXPECT=cut` checks a build from before the fix the other way round: more
+than 10 dB under the reference, and the listener inside the geometry.
+`RIG_WORLD_DIR` takes the world from another folder, `RIG_BIN64` passes the
+game's Bin64 to a Pulsar that has no game path yet, and `RIG_SE_REMOTE` (which
+`rig.py` and so every script here reads) points at a newer se-remote client
+than the host's skill copy.
+
+The offline part needs no game client, only the game's assemblies and the
+native library's release build:
+
+```bash
+dotnet run -c Release --project tests/geometry
+```
+
+It checks every cube topology's pieces (closed, facing out, the right volume),
+that the free part of half blocks, slopes, half slopes and corners is outside
+them in all 24 orientations, and renders a source to an ear there with the
+native engine: within a few dB of no block at all, while the whole-cube box
+of before takes 20 dB off.
+
 ## One-time setup
 
 1. `dotnet build -c Release`, which patches omg-audio and builds the native library.
@@ -173,5 +206,5 @@ checks that the locally built library was loaded.
 | `RAYTRACED_AUDIO_NULL_OUTPUT=1` | render in real time into no device |
 | `RAYTRACED_AUDIO_CAPTURE` | append the whole output to this WAV every 500 ms |
 | `RAYTRACED_AUDIO_POSE_TRACE` | write the listener position sent each frame, with the time it was sent, to this file: the input of `native/raytraced-audio/examples/doppler.rs` |
-| `RAYTRACED_AUDIO_LOG_STATS=1` | log the statistics line every 300 frames, per-cue counters (started, taken over, heard, silent, inside the geometry), frame changes, rebuilds and the longest simulation tick |
+| `RAYTRACED_AUDIO_LOG_STATS=1` | log the statistics line every 300 frames, per-cue counters (started, taken over, heard, silent, inside the geometry), frame changes, rebuilds (with their boxes and convex shapes), the longest simulation tick, and the convex pieces read from each window or panel model's collision shapes |
 | `RAYTRACED_AUDIO_LOG_CUE` | with `LOG_STATS`, log every voice of the cues whose name contains this (or one of its comma-separated parts): where it started, its peak and how late it was first heard. Interface sounds that match are logged with the volume multiplier they got |
