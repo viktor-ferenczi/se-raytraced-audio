@@ -73,6 +73,14 @@ smaller drop than it says after a second or so, the way a loud room sounds
 less loud once you are in it. Against the other sounds playing at the time,
 the kind keeps its new level.
 
+## Loudness
+
+A sound's loudness is the Loudness setting (0.25 by default) times the
+distance the game hears it to, so louder sounds carry farther. Closer than
+that distance a sound plays no louder than its recording. Without that cap
+your own footsteps, which the game hears to 35 m, played about 20 dB louder
+than with the plugin off.
+
 ## Ear adaptation
 
 The plugin can play the scene the way the ear adapts to it: a loud place

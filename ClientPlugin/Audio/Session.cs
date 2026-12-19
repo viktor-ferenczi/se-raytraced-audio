@@ -37,6 +37,7 @@ internal sealed class Session : IDisposable
         public uint Handle;
         public uint LoopClip;
         public float MaxDistance;
+        public float Loudness;
         public float Gain = -1;
 
         /// <summary>
@@ -180,7 +181,8 @@ internal sealed class Session : IDisposable
             Played = frameCounter,
         };
         SetPosition(voice);
-        voice.Source = Native.ra_source_add(ctx, position, Loudness(voice));
+        voice.Loudness = Loudness(voice);
+        voice.Source = Native.ra_source_add(ctx, position, voice.Loudness);
         voice.StartGain = voice.Gain = Math.Max(TargetGain(voice), MinStartGain);
         voice.Handle = Native.ra_play(
             ctx,
@@ -283,8 +285,23 @@ internal sealed class Session : IDisposable
         }
     }
 
+    /// <summary>
+    /// The source's acoustic amplitude, 1 being the clip's level at 1 m:
+    /// the Loudness fraction of the game's max distance, so louder sounds
+    /// carry farther. Closer than that distance it is capped at the
+    /// listener's distance, so a sound never plays louder than its clip.
+    /// Without the cap your own footsteps (max distance 35 m: amplitude 8.75,
+    /// about 1.7 m from the ears) played about 20 dB louder than the game
+    /// plays them (SE-2862).
+    /// </summary>
     private float Loudness(Voice voice) =>
-        Math.Max(1f, voice.MaxDistance * Config.Current.Loudness);
+        Math.Max(
+            1f,
+            Math.Min(
+                voice.MaxDistance * Config.Current.Loudness,
+                (float)voice.Emitter.SourcePosition.Length()
+            )
+        );
 
     private void SetPosition(Voice voice)
     {
@@ -446,6 +463,12 @@ internal sealed class Session : IDisposable
             {
                 SetPosition(v);
                 Native.ra_source_set(ctx, v.Source, position, 1);
+                var loudness = Loudness(v);
+                if (Math.Abs(loudness - v.Loudness) > 0.02f * v.Loudness)
+                {
+                    v.Loudness = loudness;
+                    Native.ra_source_loudness(ctx, v.Source, loudness);
+                }
                 UpdateGain(v);
             }
         }
