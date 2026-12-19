@@ -202,10 +202,14 @@ capture:
 - occlusion: 10 m in front of a shut door against an open one (at least 10 dB
   under);
 - echoes: 7 m from the alert inside a metal room against the same spot on a
-  bare slab (at least 3 dB louder, and a tail at least 0.1 s longer after the
-  sound stops);
+  bare slab (at least 3 dB louder, and the spread of the level over time, 95th
+  minus 20th percentile of 10 ms windows, at least 3 dB narrower: the
+  reflections fill in the fading tail of the alert);
 - decoding: an xWMA alert and a ship grinder, whose idle loop is MS-ADPCM;
-- frame time: `perf_health` over 30 s inside the room with the alert playing.
+- frame time: the game's update time (Remote's `perf_data`, `Game.UpdateInternal`)
+  and the time between updates (`perf_health`) over 30 s inside the room with
+  the alert playing. The game updates 60 times a second, so the time between
+  updates stays at 16.7 ms as long as an update fits.
 
 With `RIG_PLUGIN_OFF=1` it only takes the frame time, as the baseline that the
 next plugin-on run compares against (`acoustics-off.json`). With

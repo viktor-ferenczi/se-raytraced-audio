@@ -17,9 +17,10 @@ It measures the plugin's capture:
     occlusion  10 m in front of the shut and the open door: shut at least
                10 dB under open
     echoes     the ear 7 m from the alert inside the open room and at the same
-               spot on the free slab: the room at least 3 dB louder, and its
-               tail after the sound stops at least 0.1 s longer (the time
-               until the level is 30 dB under what it was while playing)
+               spot on the free slab: the room at least 3 dB louder, and the
+               spread of its level over time at least 3 dB narrower: the
+               alert is a short tone with a long fading tail, and the
+               reflections fill in its quiet parts
     decoding   the xWMA alert heard (over -60 dBFS), the grinder at least
                10 dB louder on than off, and no "not decoded" line. Under
                Proton only the grinder counts: Proton has no WMA decoder and
@@ -77,7 +78,6 @@ GRID = 2.5
 SOUND = (1, 1, 1)  # sound block, or the grinder (1x1x2 cells), from the station's x0
 BATTERY = (3, 1, 1)
 INSIDE = (3, 1, 3)  # the ear's cell in the room or on the slab, 7 m from SOUND
-TAIL_DB = 30
 FRAME_SECONDS = 30
 
 
@@ -164,26 +164,19 @@ def blueprint() -> str:
     )
 
 
-def tail_seconds(capture: Path, stop_frame: int) -> float:
-    """Time from stop_frame until the level stays TAIL_DB under its mean over
-    the 0.5 s before, in 10 ms windows."""
+def level_range(capture: Path, a: int, b: int) -> float:
+    """The spread of the level in 10 ms windows between two frames: the 95th
+    minus the 20th percentile, in dB. The alert is a short tone with a long
+    fading tail, and reflections fill in its quiet parts, so a room narrows it."""
     data = capture.read_bytes()
     rate = struct.unpack_from("<I", data, 24)[0]
-    total = (len(data) - 44) // 8
-    win_frames = rate // 100
-
-    def energy(a: int, b: int) -> float:
-        b = min(b, total)
-        s = struct.unpack_from(f"<{2 * (b - a)}f", data, 44 + 8 * a)
-        return sum(v * v for v in s) / max(1, len(s))
-
-    ref = energy(stop_frame - rate // 2, stop_frame)
-    floor = ref * 10 ** (-TAIL_DB / 10)
-    last = stop_frame
-    for a in range(stop_frame, total - win_frames, win_frames):
-        if energy(a, a + win_frames) > floor:
-            last = a + win_frames
-    return (last - stop_frame) / rate
+    step = rate // 100
+    levels = []
+    for f in range(a, b - step, step):
+        s = struct.unpack_from(f"<{2 * step}f", data, 44 + 8 * f)
+        levels.append(10 * math.log10(max(sum(v * v for v in s) / len(s), 1e-20)))
+    levels.sort()
+    return levels[int(0.95 * len(levels))] - levels[int(0.2 * len(levels))]
 
 
 def wav_level(path: Path, skip_s: float = 0.5) -> float:
@@ -320,21 +313,22 @@ def main() -> int:
                 time.sleep(4)
                 b = frames(capture)
                 api.apply_action(grid, at(name, SOUND), "StopSound")
-                time.sleep(3)
+                time.sleep(1)
                 echoes[name] = {
                     "level": level(capture, a, b),
-                    "tail_s": tail_seconds(capture, b),
+                    "range_db": level_range(capture, a, b),
+                    "frames": [a, b],
                 }
                 print(
                     f"  7 m from the alert, {'in the room' if name == 'open' else 'in the open'}: "
-                    f"{echoes[name]['level']:7.1f} dBFS, tail {echoes[name]['tail_s']:.2f} s",
+                    f"{echoes[name]['level']:7.1f} dBFS, level spread {echoes[name]['range_db']:.1f} dB",
                     flush=True,
                 )
             echoes["room_against_free_db"] = (
                 echoes["open"]["level"] - echoes["free"]["level"]
             )
-            echoes["tail_longer_s"] = (
-                echoes["open"]["tail_s"] - echoes["free"]["tail_s"]
+            echoes["spread_narrower_db"] = (
+                echoes["free"]["range_db"] - echoes["open"]["range_db"]
             )
             result["echoes"] = echoes
 
@@ -448,9 +442,9 @@ def main() -> int:
             failures.append(
                 f"echoes: room against free {e and round(e['room_against_free_db'], 1)} dB"
             )
-        if not e or e["tail_longer_s"] < 0.1:
+        if not e or e["spread_narrower_db"] < 3:
             failures.append(
-                f"echoes: the room's tail only {e and round(e['tail_longer_s'], 2)} s longer"
+                f"echoes: the room's level spread only {e and round(e['spread_narrower_db'], 1)} dB narrower"
             )
         if not d or (d["xwma"] < -60 and not PROTON):
             failures.append(f"xWMA alert not heard ({d and round(d['xwma'], 1)} dBFS)")
