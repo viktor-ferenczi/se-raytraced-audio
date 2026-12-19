@@ -35,7 +35,7 @@ use omg_audio::{
 };
 
 /// Bumped on every change of the exported functions or their meaning.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 /// Frames rendered per mixer call: the granularity of loop starts.
 const BLOCK: usize = 256;
@@ -85,6 +85,21 @@ fn preset(index: u32) -> Material {
         9 => Material::STONE,
         _ => Material::WOOD,
     }
+}
+
+/// The material presets, as many as `preset` tells apart.
+const PRESETS: usize = 11;
+
+/// A material that reflects `reflection` (0 … 1) of the energy it reflects
+/// as measured: what it no longer reflects it absorbs, its transmission
+/// stays.
+fn reflecting(mut m: Material, reflection: f32) -> Material {
+    for b in 0..m.absorption.len() {
+        let passed = m.transmission[b] * m.transmission[b];
+        let reflected = (1.0 - m.absorption[b] - passed).max(0.0);
+        m.absorption[b] = (1.0 - passed - reflection * reflected).max(0.0);
+    }
+    m
 }
 
 // ---- the audio thread ----------------------------------------------------
@@ -442,6 +457,8 @@ struct Game {
     sample_rate: f32,
     geometry: Geometry,
     materials: HashMap<u32, MaterialId>,
+    /// Per preset, the share of its reflection kept (`ra_material_reflection`).
+    reflection: [f32; PRESETS],
     sim: Config,
     /// The listener's last yaw and roll, unwrapped (`unwrap_angle`).
     head: (f32, f32),
@@ -699,6 +716,7 @@ pub unsafe extern "C" fn ra_create(
             sample_rate,
             geometry: Geometry::new(),
             materials: HashMap::new(),
+            reflection: [1.0; PRESETS],
             sim,
             head: (0.0, 0.0),
         };
@@ -917,6 +935,17 @@ pub extern "C" fn ra_doppler(ctx: *mut Ctx, strength: f32) {
     })
 }
 
+/// How much of what a material preset reflects as measured it reflects,
+/// 0 … 1 (1: as measured); the rest it absorbs. Takes effect with the next
+/// `ra_geometry_begin`.
+#[no_mangle]
+pub extern "C" fn ra_material_reflection(ctx: *mut Ctx, material_preset: u32, reflection: f32) {
+    with_game(ctx, (), |g| {
+        g.reflection[(material_preset as usize).min(PRESETS - 1)] = reflection.clamp(0.0, 1.0);
+        Ok(())
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn ra_master(ctx: *mut Ctx, gain: f32) {
     with_game(ctx, (), |g| {
@@ -951,7 +980,8 @@ fn material(g: &mut Game, index: u32) -> MaterialId {
     if let Some(&m) = g.materials.get(&index) {
         return m;
     }
-    let m = g.geometry.material(preset(index));
+    let reflection = g.reflection[(index as usize).min(PRESETS - 1)];
+    let m = g.geometry.material(reflecting(preset(index), reflection));
     g.materials.insert(index, m);
     m
 }
@@ -1111,6 +1141,28 @@ mod tests {
             assert!(l > 1.3 * r, "left {l} right {r}");
         }
     }
+    /// A material at a share of its reflection reflects that share of the
+    /// energy, absorbs the rest and transmits as before.
+    #[test]
+    fn scales_a_material_s_reflection() {
+        for i in 0..PRESETS as u32 {
+            let m = preset(i);
+            let reflected = |m: &Material, b: usize| {
+                1.0 - m.absorption[b] - m.transmission[b] * m.transmission[b]
+            };
+            for share in [0.0, 0.5, 1.0] {
+                let s = reflecting(m, share);
+                for b in 0..m.absorption.len() {
+                    assert!(
+                        (reflected(&s, b) - share * reflected(&m, b)).abs() < 1e-6,
+                        "preset {i} band {b} share {share}"
+                    );
+                    assert_eq!(s.transmission[b], m.transmission[b]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn unwraps_the_head() {
         use std::f32::consts::PI;
