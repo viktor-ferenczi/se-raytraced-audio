@@ -44,6 +44,20 @@ internal sealed class ConvexHull
         return new ConvexHull(v, Triangles, faces);
     }
 
+    public float Volume()
+    {
+        var v = 0f;
+        for (var i = 0; i < Triangles.Length; i += 3)
+        {
+            var a = Vertices[Triangles[i]];
+            v += Vector3.Dot(
+                a,
+                Vector3.Cross(Vertices[Triangles[i + 1]], Vertices[Triangles[i + 2]])
+            );
+        }
+        return v / 6;
+    }
+
     /// <summary>Is the point inside, more than <paramref name="margin"/> from every face?</summary>
     public bool Contains(Vector3 p, float margin = 0)
     {

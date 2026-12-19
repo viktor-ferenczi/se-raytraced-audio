@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using Havok;
 using Sandbox.Game.Entities.Cube;
@@ -123,6 +124,17 @@ internal static class BlockShapes
                 $"{Plugin.Name}: collision shapes of {model.AssetName}: {e.Message}"
             );
             hulls.Clear();
+        }
+        if (Session.LogStats)
+        {
+            var pieces = hulls.Select(h =>
+            {
+                var box = BoundingBox.CreateFromPoints(h.Vertices);
+                return $"{box.Min:0.00} to {box.Max:0.00} ({h.Volume():0.000} m3)";
+            });
+            Diagnostics.Log(
+                $"collision shapes of {model.AssetName}: {hulls.Count} pieces: {string.Join("; ", pieces)}"
+            );
         }
         return hulls.ToArray();
     }

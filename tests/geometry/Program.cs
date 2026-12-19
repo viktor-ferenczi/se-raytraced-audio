@@ -98,7 +98,7 @@ internal static class Program
                     Closed(p),
                     $"{t}: every edge is shared by two triangles in opposite directions"
                 );
-                var v = Volume(p);
+                var v = p.Volume();
                 Check(v > 0, $"{t}: triangles face out (volume {v})");
                 volume += v;
             }
@@ -278,21 +278,6 @@ internal static class Program
             edges[e] = edges.TryGetValue(e, out var c) ? c + 1 : 1;
         }
         return edges.All(kv => kv.Value == 1 && edges.ContainsKey((kv.Key.Item2, kv.Key.Item1)));
-    }
-
-    private static float Volume(ConvexHull h)
-    {
-        var v = 0f;
-        for (var i = 0; i < h.Triangles.Length; i += 3)
-        {
-            var (a, b, c) = (
-                h.Vertices[h.Triangles[i]],
-                h.Vertices[h.Triangles[i + 1]],
-                h.Vertices[h.Triangles[i + 2]]
-            );
-            v += Vector3.Dot(a, Vector3.Cross(b, c)) / 6;
-        }
-        return v;
     }
 
     private static float Sampled(ConvexHull[] pieces)

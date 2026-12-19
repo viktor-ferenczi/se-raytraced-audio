@@ -33,7 +33,10 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path.home() / ".claude/skills/se-remote"))
+# RIG_SE_REMOTE: another se-remote client folder, for a host whose skill copy is older
+sys.path.insert(
+    0, os.environ.get("RIG_SE_REMOTE", str(Path.home() / ".claude/skills/se-remote"))
+)
 from se_remote import RemoteAPI  # noqa: E402
 
 WORKSPACE = Path.home() / "ws/se"

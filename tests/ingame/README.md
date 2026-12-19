@@ -134,6 +134,36 @@ the game, in a box room, against the ear off:
 cargo test --release ear_levels -- --ignored --nocapture
 ```
 
+## Block shapes
+
+`shapes.py` covers [SE-2867](https://tasks.cometworks.se/tasks/SE-2867): the
+sound cut out with the ear in the cube of a half block, slope, window or
+armor panel, because the plugin filled the whole cube with a box. In
+`RemoteAPITestSpace` it pastes a static grid of five columns 20 m apart, each
+with a sound block 10 m up and a pillar behind it. Four columns have a block
+under test at their foot (a half armor block, an armor slope, a flat window, a
+sloped armor panel), turned so its free part holds a standing character; the
+fifth has none. The character is put with its ear in that free part, the
+column's alert plays, and the capture's level over 4 s is compared with the
+reference column. The plugin's count of frames with the listener inside the
+geometry has to stay 0, and each block within 3 dB of the reference.
+`RIG_EXPECT=cut` checks a build from before the fix the other way round: more
+than 10 dB under the reference, and the listener inside the geometry.
+`RIG_WORLD_DIR` takes the world from another folder.
+
+The offline part needs no game client, only the game's assemblies and the
+native library's release build:
+
+```bash
+dotnet run -c Release --project tests/geometry
+```
+
+It checks every cube topology's pieces (closed, facing out, the right volume),
+that the free part of half blocks, slopes, half slopes and corners is outside
+them in all 24 orientations, and renders a source to an ear there with the
+native engine: within a few dB of no block at all, while the whole-cube box
+of before takes 20 dB off.
+
 ## One-time setup
 
 1. `dotnet build -c Release`, which patches omg-audio and builds the native library.

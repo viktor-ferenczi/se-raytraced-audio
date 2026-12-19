@@ -452,7 +452,7 @@ internal sealed class Session : IDisposable
         ? new StreamWriter(file) { AutoFlush = true }
         : null;
 
-    private static readonly bool LogStats =
+    internal static readonly bool LogStats =
         Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_LOG_STATS") == "1";
 
     private void UpdateVoices()
