@@ -167,6 +167,28 @@ them in all 24 orientations, and renders a source to an ear there with the
 native engine: within a few dB of no block at all, while the whole-cube box
 of before takes 20 dB off.
 
+## Doors
+
+`doors.py` covers [SE-2875](https://tasks.cometworks.se/tasks/SE-2875): a door
+muffled only when shut, and every door move rebuilt the geometry. In
+`RemoteAPITestSpace` it pastes a row of armor rooms on a common floor, each
+with a looping alert at its back and a door in its front wall: a sliding door
+and a hangar door each held at open 1, 0.75, 0.5, 0.25 and 0 (the opening set
+in the blueprint, the door switched off so it stays put), and a powered one of
+each. With the ear 10 m in front of each held door, it takes the capture's
+level over 4 s and checks that the level falls at every step and the shut door
+is at least 6 dB under the open one. In front of the powered doors it opens and
+closes each twice and checks that no geometry rebuild happened, printing the
+level every 0.5 s while the hangar door closes. `RIG_EXPECT=before` checks a
+build from before the change the other way round: partly open doors as loud as
+an open one, and rebuilds while the doors move. `RIG_WORLD_DIR` and `RIG_BIN64`
+work as for `shapes.py`.
+
+The offline part (`dotnet run -c Release --project tests/geometry`) checks the
+door's boxes in all 24 orientations and renders a source through a door object
+between two rooms at each open ratio. `cargo test --release door_closes_in_steps`
+in `native/raytraced-audio` checks the same with the engine alone.
+
 ## One-time setup
 
 1. `dotnet build -c Release`, which patches omg-audio and builds the native library.

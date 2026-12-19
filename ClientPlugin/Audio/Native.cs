@@ -15,7 +15,7 @@ namespace ClientPlugin.Audio;
 internal static class Native
 {
     private const string Lib = "raytraced_audio";
-    public const uint AbiVersion = 3;
+    public const uint AbiVersion = 4;
 
     public static bool IsWindows => Path.DirectorySeparatorChar == '\\';
     public static string FileName => IsWindows ? "raytraced_audio.dll" : "libraytraced_audio.so";
@@ -197,6 +197,29 @@ internal static class Native
 
     [DllImport(Lib)]
     public static extern void ra_geometry_commit(IntPtr ctx);
+
+    /// <summary>A box that moves or changes without a geometry rebuild (min and max corners); returns its handle, uint.MaxValue on failure.</summary>
+    [DllImport(Lib)]
+    public static extern uint ra_object_add(
+        IntPtr ctx,
+        float[] min,
+        float[] max,
+        uint materialPreset
+    );
+
+    [DllImport(Lib)]
+    public static extern void ra_object_set(IntPtr ctx, uint obj, float[] min, float[] max);
+
+    /// <summary>The opening the object fills (a doorway): a box, thinnest across the opening.</summary>
+    [DllImport(Lib)]
+    public static extern void ra_object_aperture(IntPtr ctx, uint obj, float[] min, float[] max);
+
+    /// <summary>A disabled object is acoustically absent; its aperture stays, bare.</summary>
+    [DllImport(Lib)]
+    public static extern void ra_object_enabled(IntPtr ctx, uint obj, uint enabled);
+
+    [DllImport(Lib)]
+    public static extern void ra_object_remove(IntPtr ctx, uint obj);
 
     [DllImport(Lib)]
     public static extern void ra_stats(IntPtr ctx, float[] stats);

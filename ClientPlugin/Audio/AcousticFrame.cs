@@ -47,6 +47,9 @@ internal sealed class AcousticFrame
         return changed;
     }
 
+    /// <summary>A world transform (of a block, a grid) into this frame.</summary>
+    public MatrixD Transform(in MatrixD world) => world * toLocal;
+
     public Vector3 Point(Vector3D world) => (Vector3)Vector3D.Transform(world, ref toLocal);
 
     public Vector3 Direction(Vector3 world) =>

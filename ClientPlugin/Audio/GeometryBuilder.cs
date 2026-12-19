@@ -16,7 +16,8 @@ namespace ClientPlugin.Audio;
 /// their cells merged into boxes per material, the convex pieces of the
 /// others (slopes, half blocks, windows, panels), plus a terrain heightfield
 /// under the listener in natural gravity. Rebuilds only when something it
-/// is made of changed.
+/// is made of changed. Doors on grids aligned with the frame are not in it:
+/// they are the engine's movable objects (<see cref="Doors"/>).
 /// </summary>
 internal sealed class GeometryBuilder
 {
@@ -167,10 +168,10 @@ internal sealed class GeometryBuilder
         return false;
     }
 
-    private static bool Include(MyCubeGrid grid) =>
+    public static bool Include(MyCubeGrid grid) =>
         grid.Physics != null && grid.Projector == null && !grid.Closed;
 
-    /// <summary>What the geometry is made of: grids, their blocks and doors, and where they sit in the frame.</summary>
+    /// <summary>What the geometry is made of: grids, their blocks and static doors, and where they sit in the frame.</summary>
     private long Signature(AcousticFrame frame)
     {
         unchecked
@@ -182,7 +183,8 @@ internal sealed class GeometryBuilder
                     continue;
                 h = h * 31 + grid.EntityId;
                 h = h * 31 + grid.BlocksCount;
-                h = h * 31 + ClosedDoors(grid);
+                if (!Doors.Aligned(grid, frame))
+                    h = h * 31 + ClosedDoors(grid);
                 var p = frame.Point(grid.PositionComp.WorldMatrixRef.Translation);
                 var f = frame.Direction(grid.PositionComp.WorldMatrixRef.Forward);
                 h =
@@ -210,16 +212,16 @@ internal sealed class GeometryBuilder
         return n;
     }
 
-    private static AcousticMaterial? Classify(MySlimBlock block)
+    /// <summary>A block's material in the static geometry; null if it is not in it.</summary>
+    private static AcousticMaterial? Classify(MySlimBlock block, bool staticDoors)
     {
         var def = block.BlockDefinition;
         if (block.FatBlock is IMyDoor door)
         {
-            if (door.Status != DoorStatus.Closed)
+            // A closed door on a grid off the frame's axes fills its doorway
+            if (!staticDoors || door.Status != DoorStatus.Closed)
                 return null;
-            return def.Size.AbsMax() > 2 || block.FatBlock is MyAirtightDoorGeneric
-                ? AcousticMaterial.HeavyDoor
-                : AcousticMaterial.Door;
+            return Doors.Material(block.FatBlock);
         }
         if (def.Id.SubtypeName.IndexOf("Window", StringComparison.OrdinalIgnoreCase) >= 0)
             return AcousticMaterial.Glass;
@@ -240,16 +242,17 @@ internal sealed class GeometryBuilder
         var cellRadius = sphere.Radius / size + 1;
         var occupied = solid[grid] = new Dictionary<Vector3I, List<ConvexHull>>();
         var toWorld = grid.PositionComp.WorldMatrixRef;
+        var staticDoors = !Doors.Aligned(grid, frame);
 
         foreach (var block in grid.GetBlocks())
         {
             var center = (block.Min + block.Max) * 0.5 * size;
             if (Vector3D.Distance(center, localCenter) > cellRadius * size)
                 continue;
-            var material = Classify(block);
+            var material = Classify(block, staticDoors);
             if (material == null)
                 continue;
-            // A closed door fills its doorway
+            // A static door fills its doorway
             var pieces = block.FatBlock is IMyDoor ? null : BlockShapes.Of(block, size);
             for (var x = block.Min.X; x <= block.Max.X; x++)
             for (var y = block.Min.Y; y <= block.Max.Y; y++)

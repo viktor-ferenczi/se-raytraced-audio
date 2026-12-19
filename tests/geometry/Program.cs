@@ -23,6 +23,10 @@ using VRageMath;
 //    whole cell as solid, so an ear there was inside a wall.
 // 3. The native engine renders a source to an ear in that free part about as
 //    loud as with no block at all, while the whole-cell box of before cuts it.
+// 4. Doors (SE-2875): in all 24 orientations the doorway is thin across the
+//    block's Z and the leaf covers the closed part of it, from the right end;
+//    a door off the frame's axes is refused. Through the native objects, a
+//    source in the next room falls in level as the door closes.
 
 internal static class Program
 {
@@ -59,6 +63,8 @@ internal static class Program
         Topologies();
         FreePartIsOutside();
         Audibility();
+        DoorBoxes();
+        DoorLevels();
     }
 
     private static void Check(bool ok, string what)
@@ -178,8 +184,194 @@ internal static class Program
         }
     }
 
+    private static void DoorBoxes()
+    {
+        Console.WriteLine("Door boxes, all 24 orientations, both motions, open 0 to 1:");
+        var half = new Vector3(2.5f, 1.25f, 1.25f);
+        var at = new Vector3(3, -2, 7);
+        var checks = 0;
+        foreach (var o in Orientations())
+        {
+            o.GetMatrix(out var rotation);
+            var m = (MatrixD)(rotation * Matrix.CreateTranslation(at));
+            var right = Vector3.TransformNormal(Vector3.Right, rotation);
+            var up = Vector3.TransformNormal(Vector3.Up, rotation);
+            var back = Vector3.TransformNormal(Vector3.Backward, rotation);
+            foreach (var motion in new[] { DoorMotion.Sideways, DoorMotion.Upward })
+            foreach (var r in new[] { 0f, 0.25f, 0.5f, 0.9f, 1f })
+            {
+                var what = $"{o} {motion} open {r}";
+                Check(
+                    Doors.Boxes(half, motion, r, m, out var aperture, out var leaf),
+                    $"{what}: aligned"
+                );
+                var size = aperture.Size;
+                // Thin across the block's Z, the door's whole face across X and Y
+                Check(
+                    Math.Abs(Vector3.Dot(size, Abs(back)) - Doors.Thickness) < 1e-4f,
+                    $"{what}: doorway {size} thin across Z"
+                );
+                Check(
+                    Math.Abs(Vector3.Dot(size, Abs(right)) - 2 * half.X) < 1e-4f
+                        && Math.Abs(Vector3.Dot(size, Abs(up)) - 2 * half.Y) < 1e-4f,
+                    $"{what}: doorway {size} spans the block's face"
+                );
+                Check(
+                    Vector3.Distance(aperture.Center, at) < 1e-4f,
+                    $"{what}: doorway at the block"
+                );
+                Check(
+                    aperture.Contains(leaf) == ContainmentType.Contains,
+                    $"{what}: leaf in the doorway"
+                );
+                // The covered share of the doorway, and where it stays
+                var share = leaf.Volume() / aperture.Volume();
+                Check(Math.Abs(share - (1 - r)) < 1e-3f, $"{what}: leaf covers {share}");
+                var keeps = motion == DoorMotion.Upward ? up : right;
+                if (r < 1)
+                    Check(
+                        Math.Abs(
+                            Vector3.Dot(leaf.Center - aperture.Center, keeps)
+                                - (motion == DoorMotion.Upward ? half.Y : half.X) * r
+                        ) < 1e-3f,
+                        $"{what}: leaf keeps the {(motion == DoorMotion.Upward ? "top" : "+X end")}"
+                    );
+                checks++;
+            }
+        }
+        var tilted = (MatrixD)(Matrix.CreateRotationY(0.1f) * Matrix.CreateTranslation(at));
+        Check(
+            !Doors.Boxes(half, DoorMotion.Sideways, 0, tilted, out _, out _),
+            "a door turned 6 degrees off the frame's axes is refused"
+        );
+        Console.WriteLine($"  {checks} placements checked");
+
+        static Vector3 Abs(Vector3 v) => new(Math.Abs(v.X), Math.Abs(v.Y), Math.Abs(v.Z));
+    }
+
+    /// <summary>
+    /// Two rooms along x, a large grid door in the wall between them facing
+    /// x (its block's Z), a source in one room and the ear in the other:
+    /// the level as the door closes, through the native objects, and with
+    /// the closed door as the whole-cell box of before.
+    /// </summary>
+    private static void DoorLevels()
+    {
+        Console.WriteLine(
+            "Level through a door between two rooms (dB, relative to the open door):"
+        );
+        var h = LargeGrid / 2;
+        var orientation = new MyBlockOrientation(
+            Base6Directions.Direction.Right,
+            Base6Directions.Direction.Up
+        );
+        orientation.GetMatrix(out var rotation);
+        var doorAt = new Vector3(0, h, 0);
+        var blockToFrame = (MatrixD)(rotation * Matrix.CreateTranslation(doorAt));
+        var walls = new List<BoundingBox>
+        {
+            new(new Vector3(-10, -0.2f, -5), new Vector3(10, 0, 5)),
+            new(new Vector3(-10, 3, -5), new Vector3(10, 3.2f, 5)),
+            new(new Vector3(-10.2f, 0, -5), new Vector3(-10, 3, 5)),
+            new(new Vector3(10, 0, -5), new Vector3(10.2f, 3, 5)),
+            new(new Vector3(-10, 0, -5.2f), new Vector3(10, 3, -5)),
+            new(new Vector3(-10, 0, 5), new Vector3(10, 3, 5.2f)),
+            // the wall between, around the door's cell
+            new(new Vector3(-0.1f, 0, -5), new Vector3(0.1f, 3, -h)),
+            new(new Vector3(-0.1f, 0, h), new Vector3(0.1f, 3, 5)),
+            new(new Vector3(-0.1f, 2 * h, -h), new Vector3(0.1f, 3, h)),
+        };
+        var ear = new Vector3(5, 1.7f, -2);
+        var source = new Vector3(-5, 1.5f, 2);
+        var min = new float[3];
+        var max = new float[3];
+
+        float Through(float open, bool cell = false) =>
+            Level(
+                ctx =>
+                {
+                    foreach (var w in walls)
+                        AddBox(ctx, w, AcousticMaterial.Metal);
+                    if (cell)
+                    {
+                        AddBox(ctx, new BoundingBox(doorAt - h, doorAt + h), AcousticMaterial.Door);
+                        return;
+                    }
+                    Check(
+                        Doors.Boxes(
+                            new Vector3(h),
+                            DoorMotion.Sideways,
+                            open,
+                            blockToFrame,
+                            out var aperture,
+                            out var leaf
+                        ),
+                        "door aligned"
+                    );
+                    Doors.ToEngine(leaf, min, max);
+                    var id = Native.ra_object_add(ctx, min, max, (uint)AcousticMaterial.Door);
+                    Check(id != uint.MaxValue, "object added");
+                    Doors.ToEngine(aperture, min, max);
+                    Native.ra_object_aperture(ctx, id, min, max);
+                    Native.ra_object_enabled(ctx, id, open < 1 ? 1u : 0u);
+                },
+                Engine(ear),
+                Engine(source)
+            );
+
+        var ratios = new[] { 1f, 0.75f, 0.5f, 0.25f, 0f };
+        var levels = ratios.Select(r => Through(r)).ToArray();
+        var before = Through(0, cell: true);
+        Console.WriteLine(
+            "  "
+                + string.Join(
+                    "   ",
+                    ratios.Select((r, i) => $"open {r:0.00} {levels[i] - levels[0], 6:0.0}")
+                )
+                + $"   closed whole cell (before) {before - levels[0], 6:0.0}"
+        );
+        for (var i = 1; i < levels.Length; i++)
+            Check(
+                levels[i] < levels[i - 1],
+                $"open {ratios[i]}: quieter than open {ratios[i - 1]}"
+            );
+        Check(levels[^1] < levels[0] - 10, "the shut door muffles by more than 10 dB");
+    }
+
+    private static Vector3 Engine(Vector3 game) => new(game.X, -game.Z, game.Y);
+
+    private static void AddBox(IntPtr ctx, BoundingBox box, AcousticMaterial material)
+    {
+        var (min, max) = (new float[3], new float[3]);
+        Doors.ToEngine(box, min, max);
+        Native.ra_geometry_add_box(ctx, min, max, (uint)material);
+    }
+
     /// <summary>RMS level (dB) the engine renders at the listener from a noise source, over the last second of two.</summary>
-    private static float Level(List<ConvexHull> solids, Vector3 ear, Vector3 source)
+    private static float Level(List<ConvexHull> solids, Vector3 ear, Vector3 source) =>
+        Level(
+            ctx =>
+            {
+                foreach (var s in solids)
+                {
+                    var v = s.Vertices.SelectMany(p => new[] { p.X, p.Y, p.Z }).ToArray();
+                    var i = s.Triangles.Select(x => (uint)x).ToArray();
+                    Native.ra_geometry_add_mesh(
+                        ctx,
+                        v,
+                        (uint)s.Vertices.Length,
+                        i,
+                        (uint)i.Length,
+                        0
+                    );
+                }
+            },
+            ear,
+            source
+        );
+
+    /// <summary>The level with the geometry and objects <paramref name="build"/> adds (engine coordinates).</summary>
+    private static float Level(Action<IntPtr> build, Vector3 ear, Vector3 source)
     {
         var path = Path.Combine(Path.GetTempPath(), $"geometry-tests-{Environment.ProcessId}.wav");
         File.Delete(path);
@@ -187,12 +379,7 @@ internal static class Program
         Check(ctx != IntPtr.Zero, "engine started");
         Native.ra_ear(ctx, 0, 0, 0);
         Native.ra_geometry_begin(ctx);
-        foreach (var s in solids)
-        {
-            var v = s.Vertices.SelectMany(p => new[] { p.X, p.Y, p.Z }).ToArray();
-            var i = s.Triangles.Select(x => (uint)x).ToArray();
-            Native.ra_geometry_add_mesh(ctx, v, (uint)s.Vertices.Length, i, (uint)i.Length, 0);
-        }
+        build(ctx);
         Native.ra_geometry_commit(ctx);
         Native.ra_listener(ctx, new[] { ear.X, ear.Y, ear.Z }, 0, 0, 0);
         var seed = 5u;
