@@ -18,6 +18,9 @@
 
 mod decode;
 mod ear;
+mod record;
+
+use record::rec;
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -31,12 +34,12 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use omg_audio::mixer::ClipPower;
 use omg_audio::threaded::{AudioOut, Engine, EngineConfig};
 use omg_audio::{
-    Clip, Config, Geometry, Hrir, Material, MaterialId, ObjectId, Play, Quality, SourceDesc,
+    Clip, Compute, Config, Geometry, Hrir, Material, MaterialId, ObjectId, Play, Quality, SourceDesc,
     SourceId, VoiceId,
 };
 
 /// Bumped on every change of the exported functions or their meaning.
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 
 /// Frames rendered per mixer call: the granularity of loop starts.
 const BLOCK: usize = 256;
@@ -473,12 +476,14 @@ pub struct Ctx {
     load: Arc<AtomicU32>,
     rendering: Arc<AtomicU32>,
     meters: Option<Arc<VoiceMeters>>,
+    /// Writes every tick's statistics into the recording (`record`).
+    recorder: Option<JoinHandle<()>>,
 }
 
 impl Drop for Ctx {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        for t in [self.output.take(), self.capture.take()]
+        for t in [self.recorder.take(), self.output.take(), self.capture.take()]
             .into_iter()
             .flatten()
         {
@@ -626,7 +631,9 @@ pub unsafe extern "C" fn ra_last_error(buf: *mut u8, len: u32) -> u32 {
 
 /// Starts the engine and the output. `quality`: 0 low, 1 medium, 2 high,
 /// 3 ultra. `flags` bit 0: render into the void instead of a device;
-/// bit 1: meter every voice and the mixer (`ra_voice_peak`, `ra_stats`).
+/// bit 1: meter every voice and the mixer (`ra_voice_peak`, `ra_stats`);
+/// bit 2: walk the early rays on the GPU (`ra_trace_stats` says whether
+/// one was found; without one the CPU walks them).
 /// `capture_wav`: optional path (NUL terminated UTF-8) the whole output is
 /// written to when the context is destroyed. Returns null on failure.
 #[no_mangle]
@@ -644,6 +651,8 @@ pub unsafe extern "C" fn ra_create(
             .ok()
             .map(str::to_owned)
     };
+    record::start();
+    rec!("create {quality_level} {tick_hz} {flags}");
     guard(std::ptr::null_mut(), || {
         let stop = Arc::new(AtomicBool::new(false));
         let (rate_tx, rate_rx) = channel();
@@ -665,7 +674,14 @@ pub unsafe extern "C" fn ra_create(
             Err(_) => return Err("audio output thread failed".into()),
         };
 
-        let sim = sim_config(quality(quality_level));
+        let sim = Config {
+            compute: if flags & 4 != 0 {
+                Compute::Gpu
+            } else {
+                Compute::Cpu
+            },
+            ..sim_config(quality(quality_level))
+        };
         let cfg = EngineConfig {
             sim,
             tick_hz: tick_hz.clamp(5.0, 60.0),
@@ -734,15 +750,24 @@ pub unsafe extern "C" fn ra_create(
             }
             _ => None,
         };
-        Ok(Box::into_raw(Box::new(Ctx {
+        let ctx = Box::into_raw(Box::new(Ctx {
             game: Mutex::new(game),
-            stop,
+            stop: stop.clone(),
             output: Some(output),
             capture,
             load,
             rendering,
             meters,
-        })))
+            recorder: None,
+        }));
+        if record::on() {
+            let addr = ctx as usize;
+            (*ctx).recorder = std::thread::Builder::new()
+                .name("raytraced-audio-record".into())
+                .spawn(move || record::ticks(addr as *mut Ctx, stop))
+                .ok();
+        }
+        Ok(ctx)
     })
 }
 
@@ -753,6 +778,7 @@ pub unsafe extern "C" fn ra_destroy(ctx: *mut Ctx) {
             drop(Box::from_raw(ctx));
             Ok(())
         });
+        record::stop();
     }
 }
 
@@ -764,6 +790,7 @@ pub extern "C" fn ra_sample_rate(ctx: *mut Ctx) -> f32 {
 
 #[no_mangle]
 pub extern "C" fn ra_set_quality(ctx: *mut Ctx, quality_level: u32) -> u32 {
+    rec!("quality {quality_level}");
     with_game(ctx, 0, |g| {
         g.sim = Config {
             quality: quality(quality_level),
@@ -798,6 +825,7 @@ fn add_clip(g: &mut Game, input: &[f32], rate: f32) -> Result<u32, String> {
         .map_err(|_| "audio thread gone")?;
     let h = g.next_clip;
     g.next_clip = g.next_clip.wrapping_add(1).max(1);
+    rec!("clip {h} {}", data.len());
     g.clips.insert(h, clip);
     Ok(h)
 }
@@ -857,6 +885,7 @@ pub unsafe extern "C" fn ra_clip_decode(
 
 #[no_mangle]
 pub extern "C" fn ra_clip_release(ctx: *mut Ctx, clip: u32) {
+    rec!("release {clip}");
     with_game(ctx, (), |g| {
         g.clips.remove(&clip);
         Ok(())
@@ -873,6 +902,7 @@ pub unsafe extern "C" fn ra_source_add(ctx: *mut Ctx, position: *const f32, loud
             gain: loudness.max(0.0),
             active: true,
         });
+        rec!("src {} {} {} {} {loudness}", id.0, p[0], p[1], p[2]);
         Ok(id.0)
     })
 }
@@ -885,6 +915,7 @@ pub unsafe extern "C" fn ra_source_set(
     active: u32,
 ) {
     let p = vec3(position);
+    rec!("srcset {source} {} {} {} {active}", p[0], p[1], p[2]);
     with_game(ctx, (), |g| {
         g.engine.set_source(SourceId(source), p, active != 0);
         Ok(())
@@ -893,6 +924,7 @@ pub unsafe extern "C" fn ra_source_set(
 
 #[no_mangle]
 pub extern "C" fn ra_source_loudness(ctx: *mut Ctx, source: u32, loudness: f32) {
+    rec!("srcloud {source} {loudness}");
     with_game(ctx, (), |g| {
         g.engine
             .set_source_loudness(SourceId(source), loudness.max(0.0));
@@ -903,6 +935,7 @@ pub extern "C" fn ra_source_loudness(ctx: *mut Ctx, source: u32, loudness: f32) 
 /// Mixer volume of a source (the game's per-voice volume).
 #[no_mangle]
 pub extern "C" fn ra_source_gain(ctx: *mut Ctx, source: u32, gain: f32) {
+    rec!("srcgain {source} {gain}");
     with_game(ctx, (), |g| {
         g.tx.send(Cmd::Gain(SourceId(source), gain.max(0.0)))
             .map_err(|_| "audio thread gone")?;
@@ -912,6 +945,7 @@ pub extern "C" fn ra_source_gain(ctx: *mut Ctx, source: u32, gain: f32) {
 
 #[no_mangle]
 pub extern "C" fn ra_source_remove(ctx: *mut Ctx, source: u32) {
+    rec!("srcrm {source}");
     with_game(ctx, (), |g| {
         g.engine.remove_source(SourceId(source));
         Ok(())
@@ -929,6 +963,7 @@ pub extern "C" fn ra_play(
     gain: f32,
     rate: f32,
 ) -> u32 {
+    let (start_id, looped_id) = (start, looped);
     with_game(ctx, 0, |g| {
         let start = g.clips.get(&start).cloned();
         let looped = g.clips.get(&looped).cloned();
@@ -937,6 +972,11 @@ pub extern "C" fn ra_play(
         }
         let handle = g.next_voice;
         g.next_voice = g.next_voice.wrapping_add(1).max(1);
+        rec!(
+            "play {handle} {source} {} {} {gain} {rate}",
+            if start.is_some() { start_id } else { 0 },
+            if looped.is_some() { looped_id } else { 0 }
+        );
         let cmd = Cmd::Play {
             handle,
             source: SourceId(source),
@@ -953,6 +993,7 @@ pub extern "C" fn ra_play(
 /// Stops a voice; what it already emitted still travels its paths.
 #[no_mangle]
 pub extern "C" fn ra_stop(ctx: *mut Ctx, voice: u32) {
+    rec!("stop {voice}");
     with_game(ctx, (), |g| {
         g.tx.send(Cmd::Stop(voice))
             .map_err(|_| "audio thread gone")?;
@@ -970,6 +1011,7 @@ pub unsafe extern "C" fn ra_listener(
     roll: f32,
 ) {
     let p = vec3(position);
+    rec!("lis {} {} {} {yaw} {pitch} {roll}", p[0], p[1], p[2]);
     with_game(ctx, (), |g| {
         let yaw = unwrap_angle(yaw, g.head.0);
         let roll = unwrap_angle(roll, g.head.1);
@@ -984,6 +1026,7 @@ pub unsafe extern "C" fn ra_listener(
 /// their gaps after it (omg-audio `Mixer::set_doppler`).
 #[no_mangle]
 pub extern "C" fn ra_doppler(ctx: *mut Ctx, strength: f32) {
+    rec!("doppler {strength}");
     with_game(ctx, (), |g| {
         g.tx.send(Cmd::Doppler(strength.clamp(0.0, 1.0)))
             .map_err(|_| "audio thread gone")?;
@@ -996,6 +1039,7 @@ pub extern "C" fn ra_doppler(ctx: *mut Ctx, strength: f32) {
 /// `ra_geometry_begin` and for the objects added after it.
 #[no_mangle]
 pub extern "C" fn ra_material_reflection(ctx: *mut Ctx, material_preset: u32, reflection: f32) {
+    rec!("refl {material_preset} {reflection}");
     with_game(ctx, (), |g| {
         g.reflection[(material_preset as usize).min(PRESETS - 1)] = reflection.clamp(0.0, 1.0);
         Ok(())
@@ -1004,6 +1048,7 @@ pub extern "C" fn ra_material_reflection(ctx: *mut Ctx, material_preset: u32, re
 
 #[no_mangle]
 pub extern "C" fn ra_master(ctx: *mut Ctx, gain: f32) {
+    rec!("master {gain}");
     with_game(ctx, (), |g| {
         g.tx.send(Cmd::Master(gain.max(0.0)))
             .map_err(|_| "audio thread gone")?;
@@ -1016,6 +1061,7 @@ pub extern "C" fn ra_master(ctx: *mut Ctx, gain: f32) {
 /// the mix plays at its own level.
 #[no_mangle]
 pub extern "C" fn ra_ear(ctx: *mut Ctx, on: u32, max_cut_db: f32, max_boost_db: f32) {
+    rec!("ear {on} {max_cut_db} {max_boost_db}");
     with_game(ctx, (), |g| {
         g.tx.send(Cmd::Ear(on != 0, max_cut_db, max_boost_db))
             .map_err(|_| "audio thread gone".into())
@@ -1025,6 +1071,7 @@ pub extern "C" fn ra_ear(ctx: *mut Ctx, on: u32, max_cut_db: f32, max_boost_db: 
 /// Starts a new geometry; `ra_geometry_commit` hands it to the simulation.
 #[no_mangle]
 pub extern "C" fn ra_geometry_begin(ctx: *mut Ctx) {
+    rec!("gbegin");
     with_game(ctx, (), |g| {
         g.geometry = Geometry::new();
         g.materials.clear();
@@ -1054,6 +1101,16 @@ pub unsafe extern "C" fn ra_geometry_add_mesh(
 ) {
     let v = std::slice::from_raw_parts(vertices as *const [f32; 3], vertex_count as usize);
     let i = std::slice::from_raw_parts(indices, index_count as usize);
+    if record::on() {
+        let mut l = format!("gmesh {material_preset} {} {}", v.len(), i.len());
+        for x in v.iter().flatten() {
+            l += &format!(" {x}");
+        }
+        for x in i {
+            l += &format!(" {x}");
+        }
+        record::line(format_args!("{l}"));
+    }
     with_game(ctx, (), |g| {
         let m = material(g, material_preset);
         g.geometry.add_mesh(v, i, m);
@@ -1069,6 +1126,7 @@ pub unsafe extern "C" fn ra_geometry_add_box(
     material_preset: u32,
 ) {
     let (lo, hi) = (vec3(min), vec3(max));
+    rec!("gbox {material_preset} {} {} {} {} {} {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
     with_game(ctx, (), |g| {
         let m = material(g, material_preset);
         g.geometry.add_box(lo, hi, m);
@@ -1078,6 +1136,7 @@ pub unsafe extern "C" fn ra_geometry_add_box(
 
 #[no_mangle]
 pub extern "C" fn ra_geometry_commit(ctx: *mut Ctx) {
+    rec!("gcommit");
     with_game(ctx, (), |g| {
         let geometry = std::mem::replace(&mut g.geometry, Geometry::new());
         g.materials.clear();
@@ -1105,7 +1164,9 @@ pub unsafe extern "C" fn ra_object_add(
     with_game(ctx, u32::MAX, |g| {
         let reflection = g.reflection[(material_preset as usize).min(PRESETS - 1)];
         let material = reflecting(preset(material_preset), reflection);
-        Ok(g.engine.add_object(lo, hi, material).0)
+        let id = g.engine.add_object(lo, hi, material).0;
+        rec!("oadd {id} {material_preset} {} {} {} {} {} {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+        Ok(id)
     })
 }
 
@@ -1118,6 +1179,7 @@ pub unsafe extern "C" fn ra_object_set(
     max: *const f32,
 ) {
     let (lo, hi) = (vec3(min), vec3(max));
+    rec!("oset {object} {} {} {} {} {} {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
     with_game(ctx, (), |g| {
         g.engine.set_object(ObjectId(object), lo, hi);
         Ok(())
@@ -1133,6 +1195,7 @@ pub unsafe extern "C" fn ra_object_aperture(
     max: *const f32,
 ) {
     let (lo, hi) = (vec3(min), vec3(max));
+    rec!("oap {object} {} {} {} {} {} {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
     with_game(ctx, (), |g| {
         g.engine.set_object_aperture(ObjectId(object), lo, hi);
         Ok(())
@@ -1143,6 +1206,7 @@ pub unsafe extern "C" fn ra_object_aperture(
 /// aperture stays, bare.
 #[no_mangle]
 pub extern "C" fn ra_object_enabled(ctx: *mut Ctx, object: u32, enabled: u32) {
+    rec!("oen {object} {enabled}");
     with_game(ctx, (), |g| {
         g.engine.set_object_enabled(ObjectId(object), enabled != 0);
         Ok(())
@@ -1151,6 +1215,7 @@ pub extern "C" fn ra_object_enabled(ctx: *mut Ctx, object: u32, enabled: u32) {
 
 #[no_mangle]
 pub extern "C" fn ra_object_remove(ctx: *mut Ctx, object: u32) {
+    rec!("orm {object}");
     with_game(ctx, (), |g| {
         g.engine.remove_object(ObjectId(object));
         Ok(())
@@ -1172,6 +1237,31 @@ pub unsafe extern "C" fn ra_stats(ctx: *mut Ctx, out: *mut f32) {
         *out.add(1) = ticks as f32;
         *out.add(2) = load as f32 / 1000.0;
         *out.add(3) = rendering as f32;
+        Ok(())
+    })
+}
+
+/// The trace's last tick, `len` floats of: [0] wall-clock (ms), [1] ticks
+/// so far, [2] the GPU walk's submit to read-back (ms, 0 on the CPU),
+/// [3] 1 if the early rays walk on the GPU, [4] 1 if the tick traced a
+/// world change's extra rays, [5..13] the tick by part (ms): direct,
+/// one-edge, two-edge, early, late, chains, fold, portals.
+#[no_mangle]
+pub unsafe extern "C" fn ra_trace_stats(ctx: *mut Ctx, out: *mut f32, len: u32) {
+    with_game(ctx, (), |g| {
+        let e = &g.engine;
+        let (tick_ms, ticks) = e.sim_stats();
+        let mut v = vec![
+            tick_ms,
+            ticks as f32,
+            e.gpu_walk_ms(),
+            e.gpu_found() as u32 as f32,
+            e.tick_burst() as u32 as f32,
+        ];
+        v.extend(e.tick_parts());
+        for (k, x) in v.iter().take(len as usize).enumerate() {
+            *out.add(k) = *x;
+        }
         Ok(())
     })
 }

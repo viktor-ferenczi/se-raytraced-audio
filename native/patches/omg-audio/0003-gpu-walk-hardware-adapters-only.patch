@@ -1,0 +1,69 @@
+diff --git a/crates/omg-gpu/src/v3.rs b/crates/omg-gpu/src/v3.rs
+index 98bd64e..eb891b0 100644
+--- a/crates/omg-gpu/src/v3.rs
++++ b/crates/omg-gpu/src/v3.rs
+@@ -131,7 +131,15 @@ impl GpuV3Tracer {
+     }
+ 
+     async fn new_async(mesh: &Mesh) -> Option<Self> {
+-        let instance = wgpu::Instance::default();
++        // Vulkan, Direct3D 12 or Metal: what the OS and the GPU's driver
++        // ship. Not GL (its EGL teardown panicked when the walker thread
++        // ended), and not a software adapter (llvmpipe, WARP), on which
++        // the walk would be slower than the CPU's
++        let desc = wgpu::InstanceDescriptor {
++            backends: wgpu::Backends::PRIMARY,
++            ..wgpu::InstanceDescriptor::new_without_display_handle()
++        };
++        let instance = wgpu::Instance::new(desc.with_env());
+         let adapter = instance
+             .request_adapter(&wgpu::RequestAdapterOptions {
+                 power_preference: wgpu::PowerPreference::HighPerformance,
+@@ -139,6 +147,9 @@ impl GpuV3Tracer {
+             })
+             .await
+             .ok()?;
++        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
++            return None;
++        }
+         // GPU timestamps where the adapter has them: the walk's own time
+         let stamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+         let (device, queue) = adapter
+@@ -695,6 +706,9 @@ pub struct GpuV3Walker {
+ struct Driver {
+     jobs: std::sync::mpsc::SyncSender<WalkJob>,
+     done: std::sync::mpsc::Receiver<Walked>,
++    /// The walk thread: joined on drop, so the device is gone before the
++    /// walker is (the driver's own teardown at process exit raced it).
++    thread: std::thread::JoinHandle<()>,
+     busy: Arc<std::sync::atomic::AtomicBool>,
+ }
+ 
+@@ -717,7 +731,7 @@ impl GpuV3Walker {
+         let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+         let stats: Arc<std::sync::Mutex<(f32, f32)>> = Default::default();
+         let (b, st) = (busy.clone(), stats.clone());
+-        std::thread::Builder::new()
++        let thread = std::thread::Builder::new()
+             .name("omg-gpu-walk".into())
+             .spawn(move || {
+                 while let Ok(job) = job_rx.recv() {
+@@ -732,7 +746,17 @@ impl GpuV3Walker {
+                 }
+             })
+             .ok()?;
+-        Some(Self { tracer: None, sync: false, driver: Some(Driver { jobs, done, busy }), stats, n_edges })
++        Some(Self { tracer: None, sync: false, driver: Some(Driver { jobs, done, thread, busy }), stats, n_edges })
++    }
++}
++
++impl Drop for GpuV3Walker {
++    fn drop(&mut self) {
++        if let Some(Driver { jobs, done, thread, .. }) = self.driver.take() {
++            drop(jobs);
++            drop(done);
++            let _ = thread.join();
++        }
+     }
+ }
+ 
