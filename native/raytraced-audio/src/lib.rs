@@ -30,12 +30,12 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use omg_audio::mixer::ClipPower;
 use omg_audio::threaded::{AudioOut, Engine, EngineConfig};
 use omg_audio::{
-    Clip, Config, Geometry, Hrir, Material, MaterialId, Play, Quality, SourceDesc, SourceId,
-    VoiceId,
+    Clip, Config, Geometry, Hrir, Material, MaterialId, ObjectId, Play, Quality, SourceDesc,
+    SourceId, VoiceId,
 };
 
 /// Bumped on every change of the exported functions or their meaning.
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 /// Frames rendered per mixer call: the granularity of loop starts.
 const BLOCK: usize = 256;
@@ -937,7 +937,7 @@ pub extern "C" fn ra_doppler(ctx: *mut Ctx, strength: f32) {
 
 /// How much of what a material preset reflects as measured it reflects,
 /// 0 … 1 (1: as measured); the rest it absorbs. Takes effect with the next
-/// `ra_geometry_begin`.
+/// `ra_geometry_begin` and for the objects added after it.
 #[no_mangle]
 pub extern "C" fn ra_material_reflection(ctx: *mut Ctx, material_preset: u32, reflection: f32) {
     with_game(ctx, (), |g| {
@@ -1026,6 +1026,77 @@ pub extern "C" fn ra_geometry_commit(ctx: *mut Ctx) {
         let geometry = std::mem::replace(&mut g.geometry, Geometry::new());
         g.materials.clear();
         g.engine.set_geometry(geometry);
+        Ok(())
+    })
+}
+
+// ---- objects: boxes that move or change without a geometry rebuild -----
+//
+// A door leaf is an object with an aperture, its doorway: the engine
+// prices the paths through the doorway by how much of it the leaf covers,
+// every tick (engine v6.2). Objects keep through `ra_geometry_commit`.
+// Boxes are axis-aligned, min and max corners as xyz triples.
+
+/// Adds a box of a material preset. Returns its handle, u32::MAX on failure.
+#[no_mangle]
+pub unsafe extern "C" fn ra_object_add(
+    ctx: *mut Ctx,
+    min: *const f32,
+    max: *const f32,
+    material_preset: u32,
+) -> u32 {
+    let (lo, hi) = (vec3(min), vec3(max));
+    with_game(ctx, u32::MAX, |g| {
+        let reflection = g.reflection[(material_preset as usize).min(PRESETS - 1)];
+        let material = reflecting(preset(material_preset), reflection);
+        Ok(g.engine.add_object(lo, hi, material).0)
+    })
+}
+
+/// Moves or resizes an object (a door leaf as it slides).
+#[no_mangle]
+pub unsafe extern "C" fn ra_object_set(
+    ctx: *mut Ctx,
+    object: u32,
+    min: *const f32,
+    max: *const f32,
+) {
+    let (lo, hi) = (vec3(min), vec3(max));
+    with_game(ctx, (), |g| {
+        g.engine.set_object(ObjectId(object), lo, hi);
+        Ok(())
+    })
+}
+
+/// The opening the object fills: a box, thinnest across the opening.
+#[no_mangle]
+pub unsafe extern "C" fn ra_object_aperture(
+    ctx: *mut Ctx,
+    object: u32,
+    min: *const f32,
+    max: *const f32,
+) {
+    let (lo, hi) = (vec3(min), vec3(max));
+    with_game(ctx, (), |g| {
+        g.engine.set_object_aperture(ObjectId(object), lo, hi);
+        Ok(())
+    })
+}
+
+/// A disabled object is acoustically absent (a door fully open); its
+/// aperture stays, bare.
+#[no_mangle]
+pub extern "C" fn ra_object_enabled(ctx: *mut Ctx, object: u32, enabled: u32) {
+    with_game(ctx, (), |g| {
+        g.engine.set_object_enabled(ObjectId(object), enabled != 0);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ra_object_remove(ctx: *mut Ctx, object: u32) {
+    with_game(ctx, (), |g| {
+        g.engine.remove_object(ObjectId(object));
         Ok(())
     })
 }
@@ -1267,6 +1338,106 @@ mod tests {
             );
             let _: &Mixer = &mixer;
         }
+    }
+
+    /// A steady sound in one room, heard from the next through a doorway
+    /// whose door closes in steps (SE-2875): the door is an object with the
+    /// doorway as its aperture, its box the part of the doorway the leaf
+    /// covers, and no geometry rebuild. The level falls at every step, and
+    /// the shut door holds it well under the open doorway.
+    #[test]
+    fn door_closes_in_steps() {
+        use omg_audio::Simulation;
+        let mut g = Geometry::new();
+        let m = g.material(Material::METAL);
+        for (lo, hi) in [
+            ([-5.0, -5.0, -0.2], [15.0, 5.0, 0.0]),
+            ([-5.0, -5.0, 3.0], [15.0, 5.0, 3.2]),
+            ([-5.2, -5.0, 0.0], [-5.0, 5.0, 3.0]),
+            ([15.0, -5.0, 0.0], [15.2, 5.0, 3.0]),
+            ([-5.0, -5.2, 0.0], [15.0, -5.0, 3.0]),
+            ([-5.0, 5.0, 0.0], [15.0, 5.2, 3.0]),
+            // the wall between, with a doorway 1.2 m wide, 2.1 m high
+            ([5.0, -5.0, 0.0], [5.2, -0.6, 3.0]),
+            ([5.0, 0.6, 0.0], [5.2, 5.0, 3.0]),
+            ([5.0, -0.6, 2.1], [5.2, 0.6, 3.0]),
+        ] {
+            g.add_box(lo, hi, m);
+        }
+        let (rate, tick) = (48_000.0, 0.05);
+        let mut sim = Simulation::new(Config {
+            sample_rate: rate,
+            tick_s: tick,
+            kernel_thread: false,
+            ..sim_config(Quality::Medium)
+        });
+        sim.set_geometry(g);
+        sim.set_listener([10.0, -2.0, 1.7], 0.0, 0.0, 0.0);
+        let (lo, hi) = ([5.05f32, -0.6, 0.0], [5.15f32, 0.6, 2.1]);
+        // the leaf slides toward +y: open by `r`, it covers y from -0.6 + 1.2 r
+        let leaf = |r: f32| ([lo[0], lo[1] + 1.2 * r, lo[2]], hi);
+        let door = sim.add_object(leaf(1.0).0, leaf(1.0).1, Material::DOOR);
+        sim.set_object_aperture(door, lo, hi);
+        sim.set_object_enabled(door, false);
+        let mut mixer = omg_audio::Mixer::with_capacity(rate, Hrir::builtin(), 4);
+        mixer.set_ear(false);
+        let mut seed = 3u32;
+        let noise: Vec<f32> = (0..96_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
+            })
+            .collect();
+        let src = sim.add_source(SourceDesc {
+            position: [-2.0, 2.0, 1.5],
+            gain: 1.0,
+            active: true,
+        });
+        mixer.play(
+            src,
+            &omg_audio::clip(&noise),
+            Play {
+                looped: true,
+                gain: 0.3,
+                rate: 1.0,
+            },
+        );
+        let (mut l, mut r) = (vec![0f32; 480], vec![0f32; 480]);
+        let ratios = [1.0f32, 0.75, 0.5, 0.25, 0.0];
+        let mut levels = Vec::new();
+        for &open in &ratios {
+            sim.set_object(door, leaf(open).0, leaf(open).1);
+            sim.set_object_enabled(door, open < 1.0);
+            // 3 s a step, the level of its last second
+            let mut e = 0.0f64;
+            for k in 0..60 {
+                let frame = sim.tick();
+                mixer.apply(&frame);
+                for _ in 0..5 {
+                    mixer.render(&mut l, &mut r);
+                    if k >= 40 {
+                        e += l.iter().chain(&r).map(|x| (x * x) as f64).sum::<f64>();
+                    }
+                }
+            }
+            levels.push(10.0 * (e / (20.0 * 5.0 * 960.0)).max(1e-20).log10() as f32);
+        }
+        let table: Vec<String> = ratios
+            .iter()
+            .zip(&levels)
+            .map(|(r, l)| format!("open {r:.2}: {l:.1} dB"))
+            .collect();
+        println!("{}", table.join(", "));
+        for i in 1..levels.len() {
+            assert!(
+                levels[i] < levels[i - 1] - 0.5,
+                "the level falls as the door closes: {table:?}"
+            );
+        }
+        assert!(
+            levels[4] < levels[0] - 10.0,
+            "a shut door muffles: {table:?}"
+        );
     }
 
     /// Measures the ear's levels (SE-2862). Not an assertion: run with

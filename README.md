@@ -17,13 +17,22 @@ Linux only for now (Pulsar Interim, .NET 10). The Windows build is planned.
   reads each voice's PCM samples and plays them on a source of the native engine
   at the emitter's position.
 - The acoustic geometry is rebuilt from the grids within the geometry radius
-  (armor, airtight blocks, windows as glass, closed doors), plus a heightfield of
+  (armor, airtight blocks, windows as glass), plus a heightfield of
   the terrain under the listener in natural gravity. Blocks that fill their cube
   are merged into boxes. Slopes, corners and half blocks keep their shape (the
   game's cube tables, which its grid physics uses too), and windows and panels
   the shape of their collision model, so standing in the free part of such a
   block's cube is not standing inside a wall. It is
   anchored to the grid you are on, so a flying ship's interior stays still in it.
+- Doors are not part of that geometry: each leaf of a door near you is a box
+  in the doorway that moves without a rebuild (an omg-audio object with its
+  part of the doorway as its aperture). The leaves cover as much of the
+  doorway as the door is closed, a sliding door's two leaves parting in the
+  middle and a hangar door rising from the bottom, so a door muffles by how
+  far it is open, every tick as it moves. A door on a grid turned off the
+  axes of the grid you are on (the engine's boxes are axis-aligned) stays in
+  the geometry as before: a box while closed, nothing otherwise. Up to 64
+  leaves of the nearest doors are tracked.
 - The native library (`native/raytraced-audio`, Rust) wraps omg-audio behind a C
   ABI, runs its simulation thread and plays the binaural mix on an output stream
   of its own (cpal). The game volume, mute and pause apply to it.
@@ -116,8 +125,8 @@ loud at times. The defaults never raise the volume.
 - The game's Doppler toggle is not followed: the engine's Doppler comes from
   motion, scaled by the Doppler effect slider (35 % by default; 100 % is the
   real shift).
-- A door opening or closing, a moving subgrid or walking half the
-  geometry radius rebuilds the geometry. The first trace after a rebuild takes
+- A moving subgrid, a door on a grid off your grid's axes opening or closing,
+  or walking half the geometry radius rebuilds the geometry. The first trace after a rebuild takes
   about half a second, and sounds that start meanwhile are heard late.
 
 ## Building
