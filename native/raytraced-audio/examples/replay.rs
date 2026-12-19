@@ -259,7 +259,8 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
     let lines = parse(path);
     let tick_hz = lines.iter().find(|l| l.op == "create").map_or(20.0, |l| f(&l.args, 1));
     let poses: Vec<(f64, [f32; 3])> = lines.iter().filter(|l| l.op == "lis").map(|l| (l.t, v3(&l.args, 0))).collect();
-    let ticks: Vec<Tick> = lines
+    // every published frame: a tick line for each tick and each exact frame
+    let frames: Vec<Tick> = lines
         .iter()
         .filter(|l| l.op == "tick")
         .map(|l| {
@@ -272,6 +273,12 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
             });
             Tick { at: l.t, stats }
         })
+        .collect();
+    let ticks: Vec<&Tick> = frames
+        .iter()
+        .enumerate()
+        .filter(|&(i, k)| i == 0 || k.stats[1] != frames[i - 1].stats[1])
+        .map(|(_, k)| k)
         .collect();
     let cpu: Vec<(f64, f64)> = lines.iter().filter(|l| l.op == "cpu").map(|l| (l.t, f(&l.args, 0) as f64)).collect();
     let wall = lines.last().map_or(0.0, |l| l.t);
@@ -296,7 +303,7 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
             let n = ((wall - settle) / 0.01).max(0.0) as usize;
             (0..n).filter(|&k| moving(settle + k as f64 * 0.01) == want).count() as f64 * 0.01
         };
-        let sel: Vec<&Tick> = ticks.iter().filter(|k| k.at > settle && moving(k.at) == want).collect();
+        let sel: Vec<&Tick> = ticks.iter().copied().filter(|k| k.at > settle && moving(k.at) == want).collect();
         if sel.is_empty() || span < 1.0 {
             continue;
         }
@@ -313,7 +320,13 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
         let load = col(15);
         let exact = col(13);
         // exact frames a second: their count's growth over the phase's ticks
-        let exacts = ticks
+        // the longest time the sound's paths stood still: between published frames
+        let frame_gaps: Vec<f32> = frames
+            .windows(2)
+            .filter(|w| w[1].at > settle && moving(w[1].at) == want)
+            .map(|w| ((w[1].at - w[0].at) * 1000.0) as f32)
+            .collect();
+        let exacts = frames
             .windows(2)
             .filter(|w| w[1].at > settle && moving(w[1].at) == want)
             .map(|w| (w[1].stats[14] - w[0].stats[14]).max(0.0))
@@ -341,7 +354,7 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
         }
         let secs = (dev.len() as f32 * 0.01).max(1e-3);
         println!(
-            "{label}: {span:.1} s, {:.1} ticks/s, tick p50 {:.1} p95 {:.1} max {:.1} ms (period {period:.0}), over the period {over} ({:.0}%), between ticks p95 {:.0} max {:.0} ms, GPU walk p50 {:.1} p95 {:.1} ms\n  {:.0} exact frames/s, p50 {:.1} p95 {:.1} ms\n  parts p50: direct {:.2} edge {:.2} edge2 {:.2} early {:.2} late {:.2} chains {:.2} fold {:.2} portals {:.2} ms\n  CPU {:.0}% of a core, output load p95 {:.0}% max {:.0}%, level off the 200 ms median p50 {:.2} p95 {:.2} dB, 10 ms steps over 3 dB {:.2}/s",
+            "{label}: {span:.1} s, {:.1} ticks/s, tick p50 {:.1} p95 {:.1} max {:.1} ms (period {period:.0}), over the period {over} ({:.0}%), between ticks p95 {:.0} max {:.0} ms, GPU walk p50 {:.1} p95 {:.1} ms\n  {:.0} exact frames/s, p50 {:.1} p95 {:.1} ms, between frames p50 {:.1} p95 {:.1} max {:.1} ms\n  parts p50: direct {:.2} edge {:.2} edge2 {:.2} early {:.2} late {:.2} chains {:.2} fold {:.2} portals {:.2} ms\n  CPU {:.0}% of a core, output load p95 {:.0}% max {:.0}%, level off the 200 ms median p50 {:.2} p95 {:.2} dB, 10 ms steps over 3 dB {:.2}/s",
             sel.len() as f64 / span,
             pct(&tick, 0.5),
             pct(&tick, 0.95),
@@ -354,6 +367,9 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
             exacts,
             pct(&exact, 0.5),
             pct(&exact, 0.95),
+            pct(&frame_gaps, 0.5),
+            pct(&frame_gaps, 0.95),
+            pct(&frame_gaps, 1.0),
             parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7],
             100.0 * cs / ws.max(1e-9),
             100.0 * pct(&load, 0.95),
@@ -363,7 +379,7 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
             jumps as f32 / secs,
         );
         json += &format!(
-            "\"{label}\":{{\"seconds\":{span:.1},\"ticks_per_s\":{:.2},\"tick_p50\":{:.2},\"tick_p95\":{:.2},\"tick_max\":{:.2},\"over_period\":{over},\"gap_p95\":{:.1},\"gap_max\":{:.1},\"walk_p50\":{:.2},\"walk_p95\":{:.2},\"exacts_per_s\":{:.1},\"exact_p50\":{:.2},\"exact_p95\":{:.2},\"parts_p50\":{:?},\"cpu_pct\":{:.1},\"load_p95\":{:.3},\"load_max\":{:.3},\"dev_p50\":{:.3},\"dev_p95\":{:.3},\"jumps_per_s\":{:.3}}},",
+            "\"{label}\":{{\"seconds\":{span:.1},\"ticks_per_s\":{:.2},\"tick_p50\":{:.2},\"tick_p95\":{:.2},\"tick_max\":{:.2},\"over_period\":{over},\"gap_p95\":{:.1},\"gap_max\":{:.1},\"walk_p50\":{:.2},\"walk_p95\":{:.2},\"exacts_per_s\":{:.1},\"exact_p50\":{:.2},\"exact_p95\":{:.2},\"frame_gap_p50\":{:.1},\"frame_gap_p95\":{:.1},\"frame_gap_max\":{:.1},\"parts_p50\":{:?},\"cpu_pct\":{:.1},\"load_p95\":{:.3},\"load_max\":{:.3},\"dev_p50\":{:.3},\"dev_p95\":{:.3},\"jumps_per_s\":{:.3}}},",
             sel.len() as f64 / span,
             pct(&tick, 0.5),
             pct(&tick, 0.95),
@@ -375,6 +391,9 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
             exacts,
             pct(&exact, 0.5),
             pct(&exact, 0.95),
+            pct(&frame_gaps, 0.5),
+            pct(&frame_gaps, 0.95),
+            pct(&frame_gaps, 1.0),
             parts,
             100.0 * cs / ws.max(1e-9),
             pct(&load, 0.95),

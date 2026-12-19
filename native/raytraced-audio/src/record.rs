@@ -61,15 +61,16 @@ pub(crate) use rec;
 /// load of `ra_stats`) as `tick` lines, and the process's CPU time (s) every
 /// half second as `cpu` lines (Linux only).
 pub fn ticks(ctx: *mut crate::Ctx, stop: std::sync::Arc<AtomicBool>) {
-    let mut last = -1.0;
+    // a line for every frame the simulation publishes: a tick or an exact frame
+    let mut last = (-1.0, -1.0);
     let mut s = [0f32; 15];
     let mut o = [0f32; 4];
     let mut cpu_at = Instant::now() - std::time::Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
         unsafe {
             crate::ra_trace_stats(ctx, s.as_mut_ptr(), 15);
-            if s[1] != last {
-                last = s[1];
+            if (s[1], s[14]) != last {
+                last = (s[1], s[14]);
                 crate::ra_stats(ctx, o.as_mut_ptr());
                 let mut l = String::from("tick");
                 for v in s.iter().chain(&o[2..3]) {
