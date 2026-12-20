@@ -93,8 +93,10 @@ jobs:
           $needed = & $dumpbin /nologo /dependents "target\release\${{ matrix.file }}" |
             Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
           "NEEDED: $needed"
+          # dxgi and setupapi: the GPU trace (wgpu's Direct3D 12 backend), both part
+          # of every Windows 10 and 11 and of Wine
           foreach ($dll in $needed) {
-            if ($dll -notmatch '^(kernel32|ntdll|ole32|oleaut32|combase|propsys|mmdevapi|mfplat|rpcrt4|userenv|ws2_32|bcrypt|bcryptprimitives|advapi32|user32|api-ms-win-[a-z0-9-]+)\.dll$') {
+            if ($dll -notmatch '^(kernel32|dxgi|setupapi|ntdll|ole32|oleaut32|combase|propsys|mmdevapi|mfplat|rpcrt4|userenv|ws2_32|bcrypt|bcryptprimitives|advapi32|user32|api-ms-win-[a-z0-9-]+)\.dll$') {
               "::error::Unexpected dependency $dll"
               exit 1
             }

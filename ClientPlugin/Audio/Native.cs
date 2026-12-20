@@ -15,7 +15,7 @@ namespace ClientPlugin.Audio;
 internal static class Native
 {
     private const string Lib = "raytraced_audio";
-    public const uint AbiVersion = 6;
+    public const uint AbiVersion = 7;
 
     public static bool IsWindows => Path.DirectorySeparatorChar == '\\';
     public static string FileName => IsWindows ? "raytraced_audio.dll" : "libraytraced_audio.so";
@@ -245,6 +245,10 @@ internal static class Native
 
     [DllImport(Lib)]
     public static extern void ra_stats(IntPtr ctx, float[] stats);
+
+    /// <summary>The trace's last tick, the first len of: wall-clock (ms), ticks so far, the GPU walk (ms, 0 on the CPU), 1 if the early rays walk on the GPU, 1 if the tick traced a world change's extra rays, then the tick by part (ms): direct, one-edge, two-edge, early, late, chains, fold, portals.</summary>
+    [DllImport(Lib)]
+    public static extern void ra_trace_stats(IntPtr ctx, float[] stats, uint len);
 
     /// <summary>A voice's loudest output so far and the seconds to its first output (-1: none yet); 0 if it is not metered (see the meter flag of ra_create).</summary>
     [DllImport(Lib)]

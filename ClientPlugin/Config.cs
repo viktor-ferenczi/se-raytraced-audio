@@ -22,6 +22,7 @@ public class Config : INotifyPropertyChanged
     private bool enabled = true;
     private TraceQuality quality = TraceQuality.Medium;
     private int tickRate = 20;
+    private bool gpuTrace;
     private int geometryRadius = 60;
     private float loudness = 0.25f;
     private int doppler = 35;
@@ -78,6 +79,16 @@ public class Config : INotifyPropertyChanged
     {
         get => tickRate;
         set => SetField(ref tickRate, value);
+    }
+
+    [Checkbox(
+        label: "Trace on the GPU",
+        description: "Walk the early rays on the graphics card (Vulkan on Linux, Direct3D 12 on Windows), eight times as many for less CPU. Falls back to the CPU without a usable GPU. Takes effect on the next world load."
+    )]
+    public bool GpuTrace
+    {
+        get => gpuTrace;
+        set => SetField(ref gpuTrace, value);
     }
 
     [Slider(

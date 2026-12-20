@@ -123,6 +123,25 @@ ear did that with up to 24 dB, played ordinary scenes 5 dB up, and took ten
 seconds or more to catch up after a long silence, so the plugin was much too
 loud at times. The defaults never raise the volume.
 
+## Tracing on the GPU
+
+"Trace on the GPU" in the plugin's settings walks the early rays on the
+graphics card, eight times as many as the CPU would, and the CPU does the
+rest. It takes effect on the next world load. The library finds the GPU
+through wgpu: Vulkan on Linux, Direct3D 12 or Vulkan on Windows. Both come
+with the graphics driver or with Windows 10 and 11, so nothing extra has to be
+installed. Shaders are compiled with the FXC compiler Windows ships
+(`d3dcompiler_47.dll`) when the DXC one isn't there. Without a hardware GPU
+(only a software renderer, or more than 64 sources or door leaves at once)
+the trace stays on the CPU.
+
+On the test laptop (Ryzen AI 9 HX 370 with Radeon 890M, Linux) in the Alpha
+Station lounge of Octahedron Design the simulation tick went from 32 ms to
+5 ms, the game used about one CPU core less, and the GPU was about 15 % busier.
+The reflections the GPU finds are heard one tick (50 ms) later than the CPU's,
+while the direct sound follows you more often, because the simulation thread
+is free for the frames between the ticks.
+
 ## Known limitations
 
 - Pitch changes after a sound started (ship sounds based on speed) are not

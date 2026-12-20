@@ -1,0 +1,38 @@
+diff --git a/crates/omg-audio/src/threaded.rs b/crates/omg-audio/src/threaded.rs
+index 6d98e26..c7d5997 100644
+--- a/crates/omg-audio/src/threaded.rs
++++ b/crates/omg-audio/src/threaded.rs
+@@ -190,6 +190,10 @@ struct Stats {
+     burst: AtomicBool,
+     /// `Simulation::gpu_active` as of the last tick.
+     gpu_found: AtomicBool,
++    /// The exact frames between the ticks: the last one's wall-clock (µs)
++    /// and how many were published.
++    exact_us: AtomicU32,
++    exacts: AtomicU32,
+ }
+ 
+ /// The game-thread handle: geometry, sources, objects, listener, and
+@@ -474,6 +478,11 @@ impl Engine {
+         self.stats.walk_us.load(Ordering::Relaxed) as f32 / 1000.0
+     }
+ 
++    /// The last exact frame's wall-clock (ms) and exact frames so far.
++    pub fn exact_stats(&self) -> (f32, u32) {
++        (self.stats.exact_us.load(Ordering::Relaxed) as f32 / 1000.0, self.stats.exacts.load(Ordering::Relaxed))
++    }
++
+     /// Was the GPU found (`Simulation::gpu_active`, as of the last tick)?
+     pub fn gpu_found(&self) -> bool {
+         self.stats.gpu_found.load(Ordering::Relaxed)
+@@ -563,7 +572,10 @@ fn sim_loop(
+                     for c in held.drain(..) {
+                         handle(&mut sim, c);
+                     }
++                    let t0 = Instant::now();
+                     if let Some(f) = sim.tick_exact() {
++                        stats.exact_us.store(t0.elapsed().as_micros().min(u32::MAX as u128) as u32, Ordering::Relaxed);
++                        stats.exacts.fetch_add(1, Ordering::Relaxed);
+                         slot.publish(Box::new(f));
+                     }
+                     next_exact = Instant::now() + e;

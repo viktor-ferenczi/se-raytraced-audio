@@ -64,6 +64,7 @@ internal sealed class Session : IDisposable
     private readonly Queue<(uint source, long due)> retiring = new();
     private readonly float[] position = new float[3];
     private readonly float[] stats = new float[4];
+    private readonly float[] trace = new float[5];
     private int frameCounter;
     private float master = -1;
     private TraceQuality? quality;
@@ -96,9 +97,14 @@ internal sealed class Session : IDisposable
 
         var config = Config.Current;
         var capture = Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_CAPTURE");
+        // RAYTRACED_AUDIO_GPU=1 or 0 overrides the setting (tests)
+        var gpu = Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_GPU") is { Length: > 0 } g
+            ? g == "1"
+            : config.GpuTrace;
         var flags =
             (Environment.GetEnvironmentVariable("RAYTRACED_AUDIO_NULL_OUTPUT") == "1" ? 1u : 0u)
-            | (LogStats ? 2u : 0u);
+            | (LogStats ? 2u : 0u)
+            | (gpu ? 4u : 0u);
         var ctx = Native.ra_create(
             (uint)config.Quality,
             config.TickRate,
@@ -113,7 +119,7 @@ internal sealed class Session : IDisposable
 
         Current = new Session(ctx);
         MyLog.Default.WriteLine(
-            $"{Plugin.Name}: engine started, {Native.ra_sample_rate(ctx)} Hz output"
+            $"{Plugin.Name}: engine started, {Native.ra_sample_rate(ctx)} Hz output, early rays asked of the {(gpu ? "GPU" : "CPU")}"
         );
         return true;
     }
@@ -578,7 +584,9 @@ internal sealed class Session : IDisposable
                 if (GameAudio.NativeVolume(v.Game) > 0f)
                     audible++;
         }
+        Native.ra_trace_stats(ctx, trace, (uint)trace.Length);
+        var walk = trace[3] > 0 ? $", GPU walk {trace[2]:0.0} ms" : "";
         return $"Raytraced Audio: {count} voices ({audible} audible in XAudio2), {clips.Count} clips, {geometry.Boxes} boxes, {geometry.Shapes} shapes, {doors.Count} doors, {geometry.TerrainTriangles} terrain tris\n"
-            + $"tick {stats[0]:0.0} ms ({stats[1]:0} ticks), output load {stats[2] * 100:0}%, mixer rendering {stats[3]:0}, frame {(frame.Grid?.DisplayName ?? "world")}";
+            + $"tick {stats[0]:0.0} ms ({stats[1]:0} ticks){walk}, output load {stats[2] * 100:0}%, mixer rendering {stats[3]:0}, frame {(frame.Grid?.DisplayName ?? "world")}";
     }
 }
