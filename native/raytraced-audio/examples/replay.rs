@@ -11,7 +11,7 @@
 //! `REPLAY_LOOPS_ONLY=1`, the default, only looping voices play, so the
 //! clips' own level is steady and what moves it is the engine.
 //!
-//! `cargo run --release --features gpu --example replay -- <recording>`
+//! `cargo run --release --example replay -- <recording>`
 //! replays (and records the replay, its ticks included, next to its
 //! capture); `-- --analyze <recording> [capture]` only reports on a
 //! recording, such as one made in game, whose ticks it carries.
