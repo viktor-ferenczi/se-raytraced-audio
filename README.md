@@ -125,9 +125,10 @@ loud at times. The defaults never raise the volume.
 
 ## Tracing on the GPU
 
-"Trace on the GPU" in the plugin's settings walks the early rays on the
-graphics card, eight times as many as the CPU would, and the CPU does the
-rest. It takes effect on the next world load. The library finds the GPU
+"Trace on the GPU" in the plugin's settings (on by default) walks the early
+rays on the graphics card, eight times as many as the CPU would, and the CPU
+does the rest. It takes effect on the next world load. The quality defaults to
+High and the tick rate to 30 Hz. The library finds the GPU
 through wgpu: Vulkan on Linux, Direct3D 12 or Vulkan on Windows. Both come
 with the graphics driver or with Windows 10 and 11, so nothing extra has to be
 installed. Shaders are compiled with the FXC compiler Windows ships
@@ -138,11 +139,16 @@ each world load or geometry rebuild (on a cold shader cache that can take
 seconds), and the CPU traces until it is ready.
 
 On the test laptop (Ryzen AI 9 HX 370 with Radeon 890M, Linux) in the Alpha
-Station lounge of Octahedron Design the simulation tick went from 32 ms to
-5 ms, the game used about one CPU core less, and the GPU was about 15 % busier.
-The reflections the GPU finds are heard one tick (50 ms) later than the CPU's,
-while the direct sound follows you more often, because the simulation thread
-is free for the frames between the ticks.
+Station lounge of Octahedron Design, at Medium quality and 20 Hz, the
+simulation tick went from 32 ms to 5 ms, the game used about one CPU core
+less, and the GPU was about 15 % busier. The reflections the GPU finds are
+heard one tick later than the CPU's (33 ms at 30 Hz).
+
+On the CPU and on the GPU alike the full trace runs on a thread of its own, so
+it never holds up the direct sound: between two traces the engine re-solves
+the direct paths, the bends around edges and the strongest echoes for where
+you are, at an even pace (on the test laptop every 16-18 ms while walking).
+A sound that teleports waits for the next full trace to move.
 
 ## Known limitations
 
