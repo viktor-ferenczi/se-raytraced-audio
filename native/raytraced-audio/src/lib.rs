@@ -554,6 +554,8 @@ fn sim_config(quality: Quality) -> Config {
         v61: true,
         v62: true,
         v63: true,
+        // a cold shader cache takes seconds: the CPU traces meanwhile
+        walker_thread: true,
         ..Config::default()
     }
     .engine()
@@ -1246,7 +1248,8 @@ pub unsafe extern "C" fn ra_stats(ctx: *mut Ctx, out: *mut f32) {
 /// [3] 1 if the early rays walk on the GPU, [4] 1 if the tick traced a
 /// world change's extra rays, [5..13] the tick by part (ms): direct,
 /// one-edge, two-edge, early, late, chains, fold, portals, [13] the last
-/// exact frame between the ticks (ms), [14] exact frames so far.
+/// exact frame between the ticks (ms), [14] exact frames so far, [15]
+/// and [16] the GPU walker's memory, allocated and reserved (MiB).
 #[no_mangle]
 pub unsafe extern "C" fn ra_trace_stats(ctx: *mut Ctx, out: *mut f32, len: u32) {
     with_game(ctx, (), |g| {
@@ -1262,6 +1265,11 @@ pub unsafe extern "C" fn ra_trace_stats(ctx: *mut Ctx, out: *mut f32, len: u32) 
         v.extend(e.tick_parts());
         let (exact_ms, exacts) = e.exact_stats();
         v.extend([exact_ms, exacts as f32]);
+        #[cfg(feature = "gpu")]
+        let (allocated, reserved) = omg_gpu::gpu_memory().unwrap_or_default();
+        #[cfg(not(feature = "gpu"))]
+        let (allocated, reserved) = (0u64, 0u64);
+        v.extend([allocated as f32 / 1048576.0, reserved as f32 / 1048576.0]);
         for (k, x) in v.iter().take(len as usize).enumerate() {
             *out.add(k) = *x;
         }
@@ -1756,5 +1764,53 @@ mod tests {
                     .join(" ")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod walker_thread {
+    use super::*;
+    use omg_audio::{Geometry, Simulation, SourceDesc};
+
+    /// A metal room, 10 x 3 x 8 m, walls 0.2 m thick.
+    fn room() -> Geometry {
+        let mut g = Geometry::new();
+        let m = g.material(Material::METAL);
+        let (a, b) = ([-5.0, 0.0, -4.0], [5.0, 3.0, 4.0]);
+        let t = 0.2;
+        for k in 0..3 {
+            let (mut lo, mut hi) = ([a[0] - t, a[1] - t, a[2] - t], [b[0] + t, b[1] + t, b[2] + t]);
+            hi[k] = a[k];
+            g.add_box(lo, hi, m);
+            lo[k] = b[k];
+            hi[k] = b[k] + t;
+            g.add_box(lo, hi, m);
+        }
+        g
+    }
+
+    /// SE-2902: the GPU walker is built on a thread of its own, so the
+    /// first ticks after a geometry change trace on the CPU instead of
+    /// waiting for the device and its shaders.
+    #[test]
+    fn the_first_tick_does_not_wait_for_the_gpu_walker() {
+        let mut sim = Simulation::new(Config { compute: Compute::Gpu, ..sim_config(Quality::Medium) });
+        sim.set_geometry(room());
+        assert!(sim.gpu_coming(), "the walker is built in the background");
+        assert!(!sim.gpu_active());
+        let id = sim.add_source(SourceDesc::at([3.0, 1.5, 2.0]));
+        sim.set_listener([-2.0, 1.5, -1.0], 0.0, 0.0, 0.0);
+        let frame = sim.tick();
+        let block = frame.blocks.iter().find(|(s, _)| *s == id).map(|(_, b)| b).expect("the source is in the frame");
+        assert!(!block.taps.is_empty(), "the CPU traced the first tick");
+        // the build ends either way: a walker on a machine with a GPU,
+        // none without one
+        let t = std::time::Instant::now();
+        while sim.gpu_coming() && t.elapsed().as_secs() < 120 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            sim.tick();
+        }
+        assert!(!sim.gpu_coming(), "the walker's build ended");
+        println!("GPU walker: {}", sim.gpu_active());
     }
 }

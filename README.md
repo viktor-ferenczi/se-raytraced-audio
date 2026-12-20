@@ -133,7 +133,9 @@ with the graphics driver or with Windows 10 and 11, so nothing extra has to be
 installed. Shaders are compiled with the FXC compiler Windows ships
 (`d3dcompiler_47.dll`) when the DXC one isn't there. Without a hardware GPU
 (only a software renderer, or more than 64 sources or door leaves at once)
-the trace stays on the CPU.
+the trace stays on the CPU. The GPU's part is set up in the background after
+each world load or geometry rebuild (on a cold shader cache that can take
+seconds), and the CPU traces until it is ready.
 
 On the test laptop (Ryzen AI 9 HX 370 with Radeon 890M, Linux) in the Alpha
 Station lounge of Octahedron Design the simulation tick went from 32 ms to

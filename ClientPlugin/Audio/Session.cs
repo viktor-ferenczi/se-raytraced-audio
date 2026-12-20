@@ -64,7 +64,7 @@ internal sealed class Session : IDisposable
     private readonly Queue<(uint source, long due)> retiring = new();
     private readonly float[] position = new float[3];
     private readonly float[] stats = new float[4];
-    private readonly float[] trace = new float[5];
+    private readonly float[] trace = new float[17];
     private int frameCounter;
     private float master = -1;
     private TraceQuality? quality;
@@ -585,7 +585,7 @@ internal sealed class Session : IDisposable
                     audible++;
         }
         Native.ra_trace_stats(ctx, trace, (uint)trace.Length);
-        var walk = trace[3] > 0 ? $", GPU walk {trace[2]:0.0} ms" : "";
+        var walk = trace[3] > 0 ? $", GPU walk {trace[2]:0.0} ms, {trace[16]:0} MiB" : "";
         return $"Raytraced Audio: {count} voices ({audible} audible in XAudio2), {clips.Count} clips, {geometry.Boxes} boxes, {geometry.Shapes} shapes, {doors.Count} doors, {geometry.TerrainTriangles} terrain tris\n"
             + $"tick {stats[0]:0.0} ms ({stats[1]:0} ticks){walk}, output load {stats[2] * 100:0}%, mixer rendering {stats[3]:0}, frame {(frame.Grid?.DisplayName ?? "world")}";
     }

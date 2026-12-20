@@ -246,7 +246,7 @@ internal static class Native
     [DllImport(Lib)]
     public static extern void ra_stats(IntPtr ctx, float[] stats);
 
-    /// <summary>The trace's last tick, the first len of: wall-clock (ms), ticks so far, the GPU walk (ms, 0 on the CPU), 1 if the early rays walk on the GPU, 1 if the tick traced a world change's extra rays, then the tick by part (ms): direct, one-edge, two-edge, early, late, chains, fold, portals.</summary>
+    /// <summary>The trace's last tick, the first len of: wall-clock (ms), ticks so far, the GPU walk (ms, 0 on the CPU), 1 if the early rays walk on the GPU, 1 if the tick traced a world change's extra rays, then the tick by part (ms): direct, one-edge, two-edge, early, late, chains, fold, portals, then the last exact frame (ms), exact frames so far, and the GPU walker's memory allocated and reserved (MiB).</summary>
     [DllImport(Lib)]
     public static extern void ra_trace_stats(IntPtr ctx, float[] stats, uint len);
 
