@@ -102,7 +102,9 @@ struct Tick {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--analyze") {
-        let rec = args.get(1).expect("usage: replay --analyze <recording> [capture]");
+        let rec = args
+            .get(1)
+            .expect("usage: replay --analyze <recording> [capture]");
         analyze(rec, args.get(2).map(String::as_str), 0.0);
         return;
     }
@@ -112,14 +114,20 @@ fn main() {
     let loops_only = env("REPLAY_LOOPS_ONLY", 1u32) == 1;
     let from = env("REPLAY_FROM", 0.0f64);
     let to = env("REPLAY_TO", f64::MAX);
-    let dir = std::env::var("REPLAY_OUT").unwrap_or_else(|_| std::env::temp_dir().display().to_string());
-    let name = std::env::var("REPLAY_NAME").unwrap_or_else(|_| if gpu { "gpu".into() } else { "cpu".into() });
+    let dir =
+        std::env::var("REPLAY_OUT").unwrap_or_else(|_| std::env::temp_dir().display().to_string());
+    let name =
+        std::env::var("REPLAY_NAME")
+            .unwrap_or_else(|_| if gpu { "gpu".into() } else { "cpu".into() });
     let wav = format!("{dir}/replay-{name}.wav");
     let own = format!("{dir}/replay-{name}.rec");
     let _ = std::fs::remove_file(&wav);
     std::env::set_var("RAYTRACED_AUDIO_RECORD", &own);
 
-    let create = lines.iter().find(|l| l.op == "create").expect("no create in the recording");
+    let create = lines
+        .iter()
+        .find(|l| l.op == "create")
+        .expect("no create in the recording");
     let quality = env("QUALITY", u(&create.args, 0));
     let tick_hz = env("TICK_HZ", f(&create.args, 1));
     let flags = 1 | 2 | if gpu { 4 } else { 0 };
@@ -140,7 +148,8 @@ fn main() {
                 break;
             }
             if l.t >= from {
-                if let Some(wait) = Duration::from_secs_f64(l.t - from).checked_sub(start.elapsed()) {
+                if let Some(wait) = Duration::from_secs_f64(l.t - from).checked_sub(start.elapsed())
+                {
                     std::thread::sleep(wait);
                 }
             }
@@ -151,7 +160,10 @@ fn main() {
                 }
                 "clip" => {
                     let n = noise(u(a, 1) as usize, u(a, 0));
-                    clips.insert(u(a, 0), ra_clip_create(ctx, n.as_ptr(), n.len() as u32, 48_000.0));
+                    clips.insert(
+                        u(a, 0),
+                        ra_clip_create(ctx, n.as_ptr(), n.len() as u32, 48_000.0),
+                    );
                 }
                 "release" => {
                     if let Some(c) = clips.remove(&u(a, 0)) {
@@ -185,7 +197,11 @@ fn main() {
                 }
                 "play" => {
                     let looped = clips.get(&u(a, 3)).copied().unwrap_or(0);
-                    let first = if loops_only { 0 } else { clips.get(&u(a, 2)).copied().unwrap_or(0) };
+                    let first = if loops_only {
+                        0
+                    } else {
+                        clips.get(&u(a, 2)).copied().unwrap_or(0)
+                    };
                     if looped == 0 && first == 0 {
                         continue;
                     }
@@ -215,12 +231,22 @@ fn main() {
                     let (nv, ni) = (u(a, 1) as usize, u(a, 2) as usize);
                     let v: Vec<f32> = (0..nv * 3).map(|k| f(a, 3 + k)).collect();
                     let i: Vec<u32> = (0..ni).map(|k| u(a, 3 + nv * 3 + k)).collect();
-                    ra_geometry_add_mesh(ctx, v.as_ptr(), nv as u32, i.as_ptr(), ni as u32, u(a, 0));
+                    ra_geometry_add_mesh(
+                        ctx,
+                        v.as_ptr(),
+                        nv as u32,
+                        i.as_ptr(),
+                        ni as u32,
+                        u(a, 0),
+                    );
                 }
                 "gcommit" => ra_geometry_commit(ctx),
                 "oadd" => {
                     let (lo, hi) = (v3(a, 2), v3(a, 5));
-                    objs.insert(u(a, 0), ra_object_add(ctx, lo.as_ptr(), hi.as_ptr(), u(a, 1)));
+                    objs.insert(
+                        u(a, 0),
+                        ra_object_add(ctx, lo.as_ptr(), hi.as_ptr(), u(a, 1)),
+                    );
                 }
                 "oset" | "oap" => {
                     if let Some(&o) = objs.get(&u(a, 0)) {
@@ -247,7 +273,10 @@ fn main() {
         }
         ra_destroy(ctx);
     }
-    println!("compute {}, quality {quality}, {tick_hz} Hz", if gpu { "gpu" } else { "cpu" });
+    println!(
+        "compute {}, quality {quality}, {tick_hz} Hz",
+        if gpu { "gpu" } else { "cpu" }
+    );
     let json = analyze(&own, Some(&wav), from);
     std::fs::write(format!("{dir}/replay-{name}.json"), json).expect("write the summary");
 }
@@ -257,8 +286,15 @@ fn main() {
 /// (a replay of a part of a recording records its own path from 0).
 fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
     let lines = parse(path);
-    let tick_hz = lines.iter().find(|l| l.op == "create").map_or(20.0, |l| f(&l.args, 1));
-    let poses: Vec<(f64, [f32; 3])> = lines.iter().filter(|l| l.op == "lis").map(|l| (l.t, v3(&l.args, 0))).collect();
+    let tick_hz = lines
+        .iter()
+        .find(|l| l.op == "create")
+        .map_or(20.0, |l| f(&l.args, 1));
+    let poses: Vec<(f64, [f32; 3])> = lines
+        .iter()
+        .filter(|l| l.op == "lis")
+        .map(|l| (l.t, v3(&l.args, 0)))
+        .collect();
     // every published frame: a tick line for each tick and each exact frame
     let frames: Vec<Tick> = lines
         .iter()
@@ -281,7 +317,11 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
         .filter(|&(i, k)| i == 0 || k.stats[1] != frames[i - 1].stats[1])
         .map(|(_, k)| k)
         .collect();
-    let cpu: Vec<(f64, f64)> = lines.iter().filter(|l| l.op == "cpu").map(|l| (l.t, f(&l.args, 0) as f64)).collect();
+    let cpu: Vec<(f64, f64)> = lines
+        .iter()
+        .filter(|l| l.op == "cpu")
+        .map(|l| (l.t, f(&l.args, 0) as f64))
+        .collect();
     let wall = lines.last().map_or(0.0, |l| l.t);
     let speed_at = |t: f64| -> f32 {
         let i = poses.partition_point(|p| p.0 < t);
@@ -290,21 +330,31 @@ fn analyze(path: &str, capture: Option<&str>, _from: f64) -> String {
             return 0.0;
         }
         let (a, b) = (poses[j], poses[i - 1]);
-        let d = ((a.1[0] - b.1[0]).powi(2) + (a.1[1] - b.1[1]).powi(2) + (a.1[2] - b.1[2]).powi(2)).sqrt();
+        let d = ((a.1[0] - b.1[0]).powi(2) + (a.1[1] - b.1[1]).powi(2) + (a.1[2] - b.1[2]).powi(2))
+            .sqrt();
         d / (b.0 - a.0).max(0.05) as f32
     };
     let moving = |t: f64| speed_at(t) > 0.5;
     let period = 1000.0 / tick_hz;
-    let env10 = capture.map(|c| envelope_db(&read_wav(c), 480)).unwrap_or_default();
+    let env10 = capture
+        .map(|c| envelope_db(&read_wav(c), 480))
+        .unwrap_or_default();
     let gpu_found = ticks.iter().any(|k| k.stats[3] > 0.0);
     let settle = poses.first().map_or(0.0, |p| p.0) + SETTLE;
     let mut json = String::from("{");
     for (label, want) in [("moving", true), ("still", false)] {
         let span = {
             let n = ((wall - settle) / 0.01).max(0.0) as usize;
-            (0..n).filter(|&k| moving(settle + k as f64 * 0.01) == want).count() as f64 * 0.01
+            (0..n)
+                .filter(|&k| moving(settle + k as f64 * 0.01) == want)
+                .count() as f64
+                * 0.01
         };
-        let sel: Vec<&Tick> = ticks.iter().copied().filter(|k| k.at > settle && moving(k.at) == want).collect();
+        let sel: Vec<&Tick> = ticks
+            .iter()
+            .copied()
+            .filter(|k| k.at > settle && moving(k.at) == want)
+            .collect();
         if sel.is_empty() || span < 1.0 {
             continue;
         }
@@ -430,6 +480,10 @@ fn read_wav(path: &str) -> Vec<f32> {
 /// RMS of each `n` samples, in dB.
 fn envelope_db(x: &[f32], n: usize) -> Vec<f32> {
     x.chunks_exact(n)
-        .map(|c| 10.0 * (c.iter().map(|v| v * v).sum::<f32>() / n as f32).max(1e-12).log10())
+        .map(|c| {
+            10.0 * (c.iter().map(|v| v * v).sum::<f32>() / n as f32)
+                .max(1e-12)
+                .log10()
+        })
         .collect()
 }

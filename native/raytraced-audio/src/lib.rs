@@ -34,8 +34,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use omg_audio::mixer::ClipPower;
 use omg_audio::threaded::{AudioOut, Engine, EngineConfig};
 use omg_audio::{
-    Clip, Compute, Config, Geometry, Hrir, Material, MaterialId, ObjectId, Play, Quality, SourceDesc,
-    SourceId, VoiceId,
+    Clip, Compute, Config, Geometry, Hrir, Material, MaterialId, ObjectId, Play, Quality,
+    SourceDesc, SourceId, VoiceId,
 };
 
 /// Bumped on every change of the exported functions or their meaning.
@@ -483,9 +483,13 @@ pub struct Ctx {
 impl Drop for Ctx {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        for t in [self.recorder.take(), self.output.take(), self.capture.take()]
-            .into_iter()
-            .flatten()
+        for t in [
+            self.recorder.take(),
+            self.output.take(),
+            self.capture.take(),
+        ]
+        .into_iter()
+        .flatten()
         {
             let _ = t.join();
         }
@@ -1128,7 +1132,15 @@ pub unsafe extern "C" fn ra_geometry_add_box(
     material_preset: u32,
 ) {
     let (lo, hi) = (vec3(min), vec3(max));
-    rec!("gbox {material_preset} {} {} {} {} {} {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    rec!(
+        "gbox {material_preset} {} {} {} {} {} {}",
+        lo[0],
+        lo[1],
+        lo[2],
+        hi[0],
+        hi[1],
+        hi[2]
+    );
     with_game(ctx, (), |g| {
         let m = material(g, material_preset);
         g.geometry.add_box(lo, hi, m);
@@ -1167,7 +1179,15 @@ pub unsafe extern "C" fn ra_object_add(
         let reflection = g.reflection[(material_preset as usize).min(PRESETS - 1)];
         let material = reflecting(preset(material_preset), reflection);
         let id = g.engine.add_object(lo, hi, material).0;
-        rec!("oadd {id} {material_preset} {} {} {} {} {} {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+        rec!(
+            "oadd {id} {material_preset} {} {} {} {} {} {}",
+            lo[0],
+            lo[1],
+            lo[2],
+            hi[0],
+            hi[1],
+            hi[2]
+        );
         Ok(id)
     })
 }
@@ -1181,7 +1201,15 @@ pub unsafe extern "C" fn ra_object_set(
     max: *const f32,
 ) {
     let (lo, hi) = (vec3(min), vec3(max));
-    rec!("oset {object} {} {} {} {} {} {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    rec!(
+        "oset {object} {} {} {} {} {} {}",
+        lo[0],
+        lo[1],
+        lo[2],
+        hi[0],
+        hi[1],
+        hi[2]
+    );
     with_game(ctx, (), |g| {
         g.engine.set_object(ObjectId(object), lo, hi);
         Ok(())
@@ -1197,7 +1225,15 @@ pub unsafe extern "C" fn ra_object_aperture(
     max: *const f32,
 ) {
     let (lo, hi) = (vec3(min), vec3(max));
-    rec!("oap {object} {} {} {} {} {} {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    rec!(
+        "oap {object} {} {} {} {} {} {}",
+        lo[0],
+        lo[1],
+        lo[2],
+        hi[0],
+        hi[1],
+        hi[2]
+    );
     with_game(ctx, (), |g| {
         g.engine.set_object_aperture(ObjectId(object), lo, hi);
         Ok(())
@@ -1779,7 +1815,10 @@ mod walker_thread {
         let (a, b) = ([-5.0, 0.0, -4.0], [5.0, 3.0, 4.0]);
         let t = 0.2;
         for k in 0..3 {
-            let (mut lo, mut hi) = ([a[0] - t, a[1] - t, a[2] - t], [b[0] + t, b[1] + t, b[2] + t]);
+            let (mut lo, mut hi) = (
+                [a[0] - t, a[1] - t, a[2] - t],
+                [b[0] + t, b[1] + t, b[2] + t],
+            );
             hi[k] = a[k];
             g.add_box(lo, hi, m);
             lo[k] = b[k];
@@ -1794,14 +1833,22 @@ mod walker_thread {
     /// waiting for the device and its shaders.
     #[test]
     fn the_first_tick_does_not_wait_for_the_gpu_walker() {
-        let mut sim = Simulation::new(Config { compute: Compute::Gpu, ..sim_config(Quality::Medium) });
+        let mut sim = Simulation::new(Config {
+            compute: Compute::Gpu,
+            ..sim_config(Quality::Medium)
+        });
         sim.set_geometry(room());
         assert!(sim.gpu_coming(), "the walker is built in the background");
         assert!(!sim.gpu_active());
         let id = sim.add_source(SourceDesc::at([3.0, 1.5, 2.0]));
         sim.set_listener([-2.0, 1.5, -1.0], 0.0, 0.0, 0.0);
         let frame = sim.tick();
-        let block = frame.blocks.iter().find(|(s, _)| *s == id).map(|(_, b)| b).expect("the source is in the frame");
+        let block = frame
+            .blocks
+            .iter()
+            .find(|(s, _)| *s == id)
+            .map(|(_, b)| b)
+            .expect("the source is in the frame");
         assert!(!block.taps.is_empty(), "the CPU traced the first tick");
         // the build ends either way: a walker on a machine with a GPU,
         // none without one
@@ -1828,16 +1875,36 @@ mod steady_frames {
     /// moving paths stood still for a whole trace, then jumped.
     #[test]
     fn exact_frames_go_on_while_a_tick_traces() {
-        let sim = Config { walk_threads: 1, ..sim_config(Quality::Ultra) };
-        let (mut e, _out) = Engine::new(48000.0, EngineConfig { sim, tick_hz: 100.0, exact_hz: 400.0, ..Default::default() });
+        let sim = Config {
+            walk_threads: 1,
+            ..sim_config(Quality::Ultra)
+        };
+        let (mut e, _out) = Engine::new(
+            48000.0,
+            EngineConfig {
+                sim,
+                tick_hz: 100.0,
+                exact_hz: 400.0,
+                ..Default::default()
+            },
+        );
         e.set_geometry(super::walker_thread::room());
         for k in 0..32 {
-            e.add_source(SourceDesc::at([-4.5 + k as f32 * 0.28, 0.5 + (k % 4) as f32 * 0.6, 3.0]));
+            e.add_source(SourceDesc::at([
+                -4.5 + k as f32 * 0.28,
+                0.5 + (k % 4) as f32 * 0.6,
+                3.0,
+            ]));
         }
         let t0 = Instant::now();
         let walk = |e: &mut Engine| {
             let t = t0.elapsed().as_secs_f32();
-            e.set_listener([-3.0 + 6.0 * (0.5 + 0.5 * (t * 0.7).sin()), 1.6, -2.0], 0.0, 0.0, 0.0);
+            e.set_listener(
+                [-3.0 + 6.0 * (0.5 + 0.5 * (t * 0.7).sin()), 1.6, -2.0],
+                0.0,
+                0.0,
+                0.0,
+            );
             std::thread::sleep(Duration::from_millis(2));
         };
         while t0.elapsed() < Duration::from_secs(1) {
@@ -1854,14 +1921,26 @@ mod steady_frames {
         tick_ms.sort_by(f32::total_cmp);
         let tick = tick_ms[tick_ms.len() / 2];
         let exacts = (exacts1 - exacts0) as f32 / secs;
-        println!("tick p50 {tick:.1} ms, {:.0} ticks/s, {exacts:.0} exact frames/s", (ticks1 - ticks0) as f32 / secs);
-        assert!(tick > 10.0, "a tick traces longer than its 10 ms period ({tick:.1} ms)");
-        assert!(exacts > 50.0, "exact frames went on while the ticks traced ({exacts:.0}/s of 400)");
+        println!(
+            "tick p50 {tick:.1} ms, {:.0} ticks/s, {exacts:.0} exact frames/s",
+            (ticks1 - ticks0) as f32 / secs
+        );
+        assert!(
+            tick > 10.0,
+            "a tick traces longer than its 10 ms period ({tick:.1} ms)"
+        );
+        assert!(
+            exacts > 50.0,
+            "exact frames went on while the ticks traced ({exacts:.0}/s of 400)"
+        );
     }
 
     fn direct_delay(f: &omg_audio::Frame, id: omg_audio::SourceId) -> Option<f32> {
         let b = &f.blocks.iter().find(|(s, _)| *s == id)?.1;
-        b.taps.iter().find(|t| omg_audio::tap_kind(t.key) == 0).map(|t| t.delay_s)
+        b.taps
+            .iter()
+            .find(|t| omg_audio::tap_kind(t.key) == 0)
+            .map(|t| t.delay_s)
     }
 
     /// With a tick out (`tick_begin`), exact frames follow the listener
@@ -1873,7 +1952,10 @@ mod steady_frames {
     fn a_tick_out_leaves_exact_frames_and_jumps_in_order() {
         let mut sim = omg_audio::Simulation::new(sim_config(Quality::Low));
         sim.set_geometry(super::walker_thread::room());
-        let (a, b) = (sim.add_source(SourceDesc::at([3.0, 1.5, 2.0])), sim.add_source(SourceDesc::at([-3.0, 1.5, 2.0])));
+        let (a, b) = (
+            sim.add_source(SourceDesc::at([3.0, 1.5, 2.0])),
+            sim.add_source(SourceDesc::at([-3.0, 1.5, 2.0])),
+        );
         let mut t = 0.0;
         let mut at = |sim: &mut omg_audio::Simulation, x: f32| {
             t += 0.05;
@@ -1887,20 +1969,36 @@ mod steady_frames {
         let mut job = sim.tick_begin();
         // the listener walks 1 m towards the source while the tick is out
         at(&mut sim, -1.0);
-        let exact = sim.tick_exact().expect("an exact frame while the tick is out");
+        let exact = sim
+            .tick_exact()
+            .expect("an exact frame while the tick is out");
         let walked = direct_delay(&exact, a).expect("a direct path");
-        assert!(walked < job_from - 0.5 / 343.0, "the exact frame followed the listener ({job_from} -> {walked} s)");
+        assert!(
+            walked < job_from - 0.5 / 343.0,
+            "the exact frame followed the listener ({job_from} -> {walked} s)"
+        );
         // b jumps 300 m in an instant: a teleport
         sim.set_source_at(b, [3.0, 1.5, 300.0], true, t);
         let exact = sim.tick_exact();
         // its ghost isn't in a frame till a tick hands it over
-        assert!(exact.is_none_or(|f| f.blocks.iter().all(|(s, _)| *s == a || *s == b) && f.ghosts.is_empty()));
+        assert!(exact.is_none_or(
+            |f| f.blocks.iter().all(|(s, _)| *s == a || *s == b) && f.ghosts.is_empty()
+        ));
         job.run();
         let done = sim.tick_done(job).expect("the same world");
         let after = direct_delay(&done, a).expect("a direct path");
-        assert!((after - walked).abs() < 1e-4, "the tick's result is solved again where the listener is now ({walked} vs {after} s)");
-        assert!(done.ghosts.is_empty(), "the jump came after the trace began");
-        assert!(done.blocks.iter().all(|(s, _)| *s == a || *s == b), "the ghost waits");
+        assert!(
+            (after - walked).abs() < 1e-4,
+            "the tick's result is solved again where the listener is now ({walked} vs {after} s)"
+        );
+        assert!(
+            done.ghosts.is_empty(),
+            "the jump came after the trace began"
+        );
+        assert!(
+            done.blocks.iter().all(|(s, _)| *s == a || *s == b),
+            "the ghost waits"
+        );
         assert!(sim.wants_tick(), "the jump asks for the next tick");
         let next = sim.tick();
         assert_eq!(next.ghosts.len(), 1, "the next tick hands the jump over");
