@@ -125,9 +125,10 @@ loud at times. The defaults never raise the volume.
 
 ## Tracing on the GPU
 
-"Trace on the GPU" in the plugin's settings walks the early rays on the
-graphics card, eight times as many as the CPU would, and the CPU does the
-rest. It takes effect on the next world load. The library finds the GPU
+"Trace on the GPU" in the plugin's settings (on by default) walks the early
+rays on the graphics card, eight times as many as the CPU would, and the CPU
+does the rest. It takes effect on the next world load. The quality defaults to
+High and the tick rate to 30 Hz. The library finds the GPU
 through wgpu: Vulkan on Linux, Direct3D 12 or Vulkan on Windows. Both come
 with the graphics driver or with Windows 10 and 11, so nothing extra has to be
 installed. Shaders are compiled with the FXC compiler Windows ships

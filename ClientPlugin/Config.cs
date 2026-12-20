@@ -20,9 +20,9 @@ public class Config : INotifyPropertyChanged
     #region Options
 
     private bool enabled = true;
-    private TraceQuality quality = TraceQuality.Medium;
-    private int tickRate = 20;
-    private bool gpuTrace;
+    private TraceQuality quality = TraceQuality.High;
+    private int tickRate = 30;
+    private bool gpuTrace = true;
     private int geometryRadius = 60;
     private float loudness = 0.25f;
     private int doppler = 35;
