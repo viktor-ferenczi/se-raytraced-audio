@@ -218,7 +218,7 @@ The release notes list the `<Asset>` lines for the hub manifest, one per
 platform. The DLL's line lists `Windows;Proton`: under Proton, Pulsar reports
 the platform as Proton.
 [hub/RaytracedAudio.xml](hub/RaytracedAudio.xml) is the manifest to register on
-PluginHub: the repository's `RaytracedAudio.xml` is for DevFolder use, while
+Pulsar Hub: the repository's `RaytracedAudio.xml` is for DevFolder use, while
 the hub copy has the release asset in place of the local `AssetFolder`. Pulsar
 downloads the file, refuses it if its SHA-256 differs from `Sha256`, puts it into
 the plugin's `Bin` folder and passes its path to the plugin under the name
