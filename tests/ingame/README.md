@@ -291,9 +291,10 @@ same way.
 
 1. `dotnet build -c Release`, which patches omg-audio and builds the native library.
 2. Make a Pulsar instance: `testing/pulsar-dev-instances/new-pulsar-instance.sh ~/.se-test/raytraced-audio-c0`.
-3. In its `Legacy/Sources/sources.xml` register this repository as a
+3. Register this repository in `Legacy/sources.xml` (`Legacy/Sources/sources.xml`
+   before Pulsar 2.5) as a
    `<LocalPlugin>` (`<File>RaytracedAudio.xml</File>`). Its
-   `Legacy/Profiles/Current.xml` enables three DevFolder plugins and nothing else:
+   `Legacy/Profiles/Current.xml` enables only these three plugins:
    `linux-compat`, `remote` and `83CF9B36-38B2-467F-92AB-527F74AB61D3`.
 4. Make the appdata folder `~/.se-test/raytraced-audio-c0-data` with a test
    client's `SpaceEngineers.cfg`, a `Remote.cfg` whose `ListenPort` is the slot's
@@ -304,10 +305,11 @@ same way.
 This shows that players get a working library from the release, with no cargo
 build. Make a second instance, `~/.se-test/raytraced-audio-c1` with its
 `-data` folder, set up as above but without the repository as a `<LocalPlugin>`.
-Instead, register a local hub folder in `Sources/sources.xml`
+Instead, register a local hub folder in the same active sources file
 (`<LocalHubSources><LocalHub>` with a `<Folder>` holding
-`Plugins/RaytracedAudio.xml`) and enable the plugin as `<GitHub><GitHubPluginConfig>`
-in the profile. The manifest is `hub/RaytracedAudio.xml` with `<Commit>` set to a
+`Plugins/RaytracedAudio.xml`) and enable the plugin by ID in the profile. Pulsar 2.5 uses
+`<Plugin Id="83CF9B36-38B2-467F-92AB-527F74AB61D3" />` under `<Plugins>`.
+Earlier versions use `<GitHubPluginConfig>` under `<GitHub>`. The manifest is `hub/RaytracedAudio.xml` with `<Commit>` set to a
 pushed commit.
 
 ```bash
