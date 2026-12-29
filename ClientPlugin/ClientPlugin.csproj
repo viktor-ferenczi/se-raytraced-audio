@@ -242,7 +242,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Lib.Harmony" Version="2.4.2" />
+    <PackageReference Include="Lib.Harmony" Version="3.0.0-rc.11" />
     <PackageReference Include="Mono.Cecil" Version="0.11.6" />
     <!-- Lets the .NET Framework build compile anywhere, as a check on Linux:
          dotnet build ClientPlugin -p:TargetFramework=net48 -p:BuildNative=false -->
